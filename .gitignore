@@ -39,3 +39,17 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# mastra build output
+/.mastra
+
+# mastra local storage (sqlite/duckdb)
+/src/mastra/public/*.db
+/src/mastra/public/*.db-shm
+/src/mastra/public/*.db-wal
+/src/mastra/public/*.duckdb
+/src/mastra/public/*.duckdb.wal
+
+# vendored skills (pinned by skills-lock.json)
+/.agents/skills
+/.claude/skills
