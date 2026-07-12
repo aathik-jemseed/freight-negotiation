@@ -97,7 +97,7 @@ export function RequestShipmentDialog() {
                       Origin <span className="text-destructive">*</span>
                     </FormLabel>
                     <FormControl>
-                      <Input placeholder="Chicago, IL" {...field} />
+                      <Input placeholder="Shanghai, China" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -112,7 +112,7 @@ export function RequestShipmentDialog() {
                       Destination <span className="text-destructive">*</span>
                     </FormLabel>
                     <FormControl>
-                      <Input placeholder="Dallas, TX" {...field} />
+                      <Input placeholder="Rotterdam, Netherlands" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -132,7 +132,7 @@ export function RequestShipmentDialog() {
                       <Input
                         type="number"
                         min={1}
-                        placeholder="19000"
+                        placeholder="24000"
                         {...field}
                         value={field.value as string}
                       />

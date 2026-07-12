@@ -111,7 +111,7 @@ export function CarrierFormDialog({
                     Name <span className="text-destructive">*</span>
                   </FormLabel>
                   <FormControl>
-                    <Input placeholder="Acme Trucking" {...field} />
+                    <Input placeholder="Meridian Global Freight" {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -138,7 +138,7 @@ export function CarrierFormDialog({
                   <FormItem>
                     <FormLabel>Contact name</FormLabel>
                     <FormControl>
-                      <Input placeholder="Jane Doe" {...field} />
+                      <Input placeholder="Lars Jansen" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -157,7 +157,7 @@ export function CarrierFormDialog({
                     <FormControl>
                       <Input
                         type="email"
-                        placeholder="jane@acme.com"
+                        placeholder="ops@meridianfreight.nl"
                         {...field}
                       />
                     </FormControl>
@@ -172,7 +172,7 @@ export function CarrierFormDialog({
                   <FormItem>
                     <FormLabel>Phone</FormLabel>
                     <FormControl>
-                      <Input placeholder="(555) 123-4567" {...field} />
+                      <Input placeholder="+31 10 555 0142" {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
