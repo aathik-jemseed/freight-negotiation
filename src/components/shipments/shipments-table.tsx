@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/table";
 import type { Shipment } from "@/db/schema";
 import { deleteShipment } from "@/app/shipments/actions";
-import { formatCurrency, formatDate } from "@/lib/format";
+import { formatDate } from "@/lib/format";
 
 const statusVariant: Record<
   Shipment["status"],
@@ -64,7 +64,6 @@ export function ShipmentsTable({ shipments }: { shipments: Shipment[] }) {
             <TableHead>Destination</TableHead>
             <TableHead>Weight</TableHead>
             <TableHead>Pickup</TableHead>
-            <TableHead>Target rate</TableHead>
             <TableHead>Status</TableHead>
             <TableHead className="text-right">Actions</TableHead>
           </TableRow>
@@ -83,7 +82,6 @@ export function ShipmentsTable({ shipments }: { shipments: Shipment[] }) {
               <TableCell>{shipment.destination}</TableCell>
               <TableCell>{shipment.weightLbs.toLocaleString()} lbs</TableCell>
               <TableCell>{formatDate(shipment.pickupDate)}</TableCell>
-              <TableCell>{formatCurrency(shipment.targetRate)}</TableCell>
               <TableCell>
                 <Badge variant={statusVariant[shipment.status]}>
                   {shipment.status}

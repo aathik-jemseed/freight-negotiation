@@ -13,7 +13,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { formatCurrency, formatDate } from "@/lib/format";
+import { formatDate } from "@/lib/format";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,10 +68,6 @@ export default async function ShipmentDetailPage({
               value={`${shipment.weightLbs.toLocaleString()} lbs`}
             />
             <Field label="Pickup date" value={formatDate(shipment.pickupDate)} />
-            <Field
-              label="Target rate"
-              value={formatCurrency(shipment.targetRate)}
-            />
             <Field label="Status" value={shipment.status} />
             <Field label="Created" value={formatDate(shipment.createdAt)} />
           </dl>

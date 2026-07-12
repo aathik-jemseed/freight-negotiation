@@ -27,7 +27,6 @@ export async function createCarrier(input: unknown) {
     email: emptyToNull(d.email),
     phone: emptyToNull(d.phone),
     status: d.status,
-    notes: emptyToNull(d.notes),
   });
 
   revalidatePath("/carriers");
@@ -51,7 +50,6 @@ export async function updateCarrier(id: string, input: unknown) {
       email: emptyToNull(d.email),
       phone: emptyToNull(d.phone),
       status: d.status,
-      notes: emptyToNull(d.notes),
     })
     .where(eq(carriers.id, id));
 

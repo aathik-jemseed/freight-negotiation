@@ -1,7 +1,6 @@
 import {
   date,
   integer,
-  numeric,
   pgEnum,
   pgTable,
   text,
@@ -24,7 +23,6 @@ export const shipments = pgTable("shipments", {
   destination: text("destination").notNull(),
   weightLbs: integer("weight_lbs").notNull(),
   pickupDate: date("pickup_date").notNull(),
-  targetRate: numeric("target_rate", { precision: 10, scale: 2 }).notNull(),
   status: shipmentStatus("status").notNull().default("requested"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
@@ -37,7 +35,6 @@ export const carriers = pgTable("carriers", {
   email: text("email"),
   phone: text("phone"),
   status: carrierStatus("status").notNull().default("active"),
-  notes: text("notes"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 

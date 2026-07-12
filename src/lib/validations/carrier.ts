@@ -14,7 +14,6 @@ export const carrierSchema = z.object({
     .or(z.literal("")),
   phone: z.string().trim().optional().or(z.literal("")),
   status: z.enum(carrierStatusValues).default("active"),
-  notes: z.string().trim().optional().or(z.literal("")),
 });
 
 export type CarrierInput = z.infer<typeof carrierSchema>;

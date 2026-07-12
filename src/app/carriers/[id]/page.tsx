@@ -63,7 +63,7 @@ export default async function CarrierDetailPage({
           </CardTitle>
           <CarrierDetailActions carrier={carrier} />
         </CardHeader>
-        <CardContent className="space-y-6">
+        <CardContent>
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
             <Field label="MC number" value={carrier.mcNumber ?? "—"} />
             <Field label="Contact name" value={carrier.contactName ?? "—"} />
@@ -72,12 +72,6 @@ export default async function CarrierDetailPage({
             <Field label="Status" value={carrier.status} />
             <Field label="Created" value={formatDate(carrier.createdAt)} />
           </dl>
-          {carrier.notes ? (
-            <div className="space-y-1">
-              <dt className="text-sm text-muted-foreground">Notes</dt>
-              <dd className="text-sm whitespace-pre-wrap">{carrier.notes}</dd>
-            </div>
-          ) : null}
         </CardContent>
       </Card>
     </div>

@@ -15,9 +15,6 @@ export const shipmentSchema = z.object({
     .int("Weight must be a whole number")
     .positive("Weight must be greater than 0"),
   pickupDate: z.string().min(1, "Pickup date is required"),
-  targetRate: z.coerce
-    .number({ message: "Target rate is required" })
-    .positive("Target rate must be greater than 0"),
   status: z.enum(shipmentStatusValues).default("requested"),
 });
 

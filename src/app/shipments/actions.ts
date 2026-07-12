@@ -13,15 +13,13 @@ export async function createShipment(input: unknown) {
     return { error: "Invalid shipment data" };
   }
 
-  const { origin, destination, weightLbs, pickupDate, targetRate, status } =
-    parsed.data;
+  const { origin, destination, weightLbs, pickupDate, status } = parsed.data;
 
   await db.insert(shipments).values({
     origin,
     destination,
     weightLbs,
     pickupDate,
-    targetRate: targetRate.toString(),
     status,
   });
 

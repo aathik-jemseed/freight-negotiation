@@ -33,7 +33,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import {
   carrierSchema,
   carrierStatusValues,
@@ -63,7 +62,6 @@ export function CarrierFormDialog({
       email: carrier?.email ?? "",
       phone: carrier?.phone ?? "",
       status: carrier?.status ?? "active",
-      notes: carrier?.notes ?? "",
     },
   });
 
@@ -197,22 +195,6 @@ export function CarrierFormDialog({
                       ))}
                     </SelectContent>
                   </Select>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="notes"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Notes</FormLabel>
-                  <FormControl>
-                    <Textarea
-                      placeholder="Lanes, equipment, rates..."
-                      {...field}
-                    />
-                  </FormControl>
                   <FormMessage />
                 </FormItem>
               )}
