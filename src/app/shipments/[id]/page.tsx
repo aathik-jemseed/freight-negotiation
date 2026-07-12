@@ -65,7 +65,7 @@ export default async function ShipmentDetailPage({
             <Field label="Destination" value={shipment.destination} />
             <Field
               label="Weight"
-              value={`${shipment.weightLbs.toLocaleString()} lbs`}
+              value={`${shipment.weightKg.toLocaleString()} kg`}
             />
             <Field label="Pickup date" value={formatDate(shipment.pickupDate)} />
             <Field label="Status" value={shipment.status} />

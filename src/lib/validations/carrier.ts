@@ -9,9 +9,8 @@ export const carrierSchema = z.object({
   email: z
     .string()
     .trim()
-    .email("Enter a valid email")
-    .optional()
-    .or(z.literal("")),
+    .min(1, "Email is required")
+    .email("Enter a valid email"),
   phone: z.string().trim().optional().or(z.literal("")),
   status: z.enum(carrierStatusValues).default("active"),
 });

@@ -10,7 +10,7 @@ export const shipmentStatusValues = [
 export const shipmentSchema = z.object({
   origin: z.string().trim().min(1, "Origin is required"),
   destination: z.string().trim().min(1, "Destination is required"),
-  weightLbs: z.coerce
+  weightKg: z.coerce
     .number({ message: "Weight is required" })
     .int("Weight must be a whole number")
     .positive("Weight must be greater than 0"),

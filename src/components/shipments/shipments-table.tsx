@@ -80,7 +80,7 @@ export function ShipmentsTable({ shipments }: { shipments: Shipment[] }) {
                 </Link>
               </TableCell>
               <TableCell>{shipment.destination}</TableCell>
-              <TableCell>{shipment.weightLbs.toLocaleString()} lbs</TableCell>
+              <TableCell>{shipment.weightKg.toLocaleString()} kg</TableCell>
               <TableCell>{formatDate(shipment.pickupDate)}</TableCell>
               <TableCell>
                 <Badge variant={statusVariant[shipment.status]}>

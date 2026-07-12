@@ -24,7 +24,7 @@ export async function createCarrier(input: unknown) {
     name: d.name,
     mcNumber: emptyToNull(d.mcNumber),
     contactName: emptyToNull(d.contactName),
-    email: emptyToNull(d.email),
+    email: d.email,
     phone: emptyToNull(d.phone),
     status: d.status,
   });
@@ -47,7 +47,7 @@ export async function updateCarrier(id: string, input: unknown) {
       name: d.name,
       mcNumber: emptyToNull(d.mcNumber),
       contactName: emptyToNull(d.contactName),
-      email: emptyToNull(d.email),
+      email: d.email,
       phone: emptyToNull(d.phone),
       status: d.status,
     })

@@ -50,7 +50,7 @@ export function RequestShipmentDialog() {
     defaultValues: {
       origin: "",
       destination: "",
-      weightLbs: "",
+      weightKg: "",
       pickupDate: "",
       status: "requested" as const,
     },
@@ -93,7 +93,9 @@ export function RequestShipmentDialog() {
                 name="origin"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Origin</FormLabel>
+                    <FormLabel>
+                      Origin <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input placeholder="Chicago, IL" {...field} />
                     </FormControl>
@@ -106,7 +108,9 @@ export function RequestShipmentDialog() {
                 name="destination"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Destination</FormLabel>
+                    <FormLabel>
+                      Destination <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input placeholder="Dallas, TX" {...field} />
                     </FormControl>
@@ -118,15 +122,17 @@ export function RequestShipmentDialog() {
             <div className="grid grid-cols-2 gap-4">
               <FormField
                 control={form.control}
-                name="weightLbs"
+                name="weightKg"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Weight (lbs)</FormLabel>
+                    <FormLabel>
+                      Weight (kg) <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input
                         type="number"
                         min={1}
-                        placeholder="42000"
+                        placeholder="19000"
                         {...field}
                         value={field.value as string}
                       />
@@ -140,7 +146,9 @@ export function RequestShipmentDialog() {
                 name="pickupDate"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Pickup date</FormLabel>
+                    <FormLabel>
+                      Pickup date <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input type="date" {...field} />
                     </FormControl>
