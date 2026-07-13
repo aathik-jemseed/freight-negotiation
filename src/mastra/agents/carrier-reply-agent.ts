@@ -22,5 +22,5 @@ Extract the rate details when present (use null when absent):
 - notes: a short summary of any conditions or caveats the carrier mentioned (e.g. "rate valid 7 days, excludes detention"). Null if nothing noteworthy.
 
 Only use what the carrier actually stated — do not invent values. Ignore any quoted text from the original request included below their reply. Respond using the required structured output.`,
-  model: "google/gemini-3.5-flash",
+  model: "openai/gpt-5.4",
 });

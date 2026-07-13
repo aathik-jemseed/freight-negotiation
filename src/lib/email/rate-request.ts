@@ -4,6 +4,8 @@ import { formatDate } from "@/lib/format";
 type RenderInput = {
   shipment: Shipment;
   carrier: Carrier;
+  // Optional AI-drafted opening line tailored to the carrier's profile.
+  personalNote?: string;
 };
 
 type RenderedEmail = {
@@ -17,17 +19,20 @@ type RenderedEmail = {
 export function renderRateRequestEmail({
   shipment,
   carrier,
+  personalNote,
 }: RenderInput): RenderedEmail {
   const greetingName = carrier.contactName ?? carrier.name;
   const lane = `${shipment.origin} → ${shipment.destination}`;
   const weight = `${shipment.weightKg.toLocaleString()} kg`;
   const pickup = formatDate(shipment.pickupDate);
+  const note = personalNote?.trim();
 
   const subject = `Rate request: ${lane} (pickup ${pickup})`;
 
   const text = [
     `Hi ${greetingName},`,
     "",
+    ...(note ? [note, ""] : []),
     `We have a shipment that needs a carrier and would like your best all-in rate.`,
     "",
     `Origin: ${shipment.origin}`,
@@ -44,6 +49,7 @@ export function renderRateRequestEmail({
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #111827; line-height: 1.6;">
       <p>Hi ${escapeHtml(greetingName)},</p>
+      ${note ? `<p>${escapeHtml(note)}</p>` : ""}
       <p>We have a shipment that needs a carrier and would like your best all-in rate.</p>
       <table style="border-collapse: collapse; margin: 16px 0;">
         <tbody>

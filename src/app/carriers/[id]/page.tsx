@@ -14,6 +14,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { CarrierDetailActions } from "@/components/carriers/carrier-detail-actions";
+import { CarrierMemoryCard } from "@/components/carriers/carrier-memory-card";
+import { getCarrierMemory, CARRIER_MEMORY_TEMPLATE } from "@/lib/carrier-memory";
 import { formatDate } from "@/lib/format";
 
 const UUID_RE =
@@ -43,6 +45,16 @@ export default async function CarrierDetailPage({
     .limit(1);
 
   if (!carrier) notFound();
+
+  // Working memory lives on the Mastra server; degrade gracefully (offer the
+  // blank template) if it's unreachable so the carrier page still renders.
+  let initialMemory = CARRIER_MEMORY_TEMPLATE;
+  try {
+    const memory = await getCarrierMemory(id);
+    initialMemory = memory.workingMemory ?? memory.template;
+  } catch {
+    // Mastra server unavailable — fall back to the template.
+  }
 
   return (
     <div className="space-y-6">
@@ -74,6 +86,8 @@ export default async function CarrierDetailPage({
           </dl>
         </CardContent>
       </Card>
+
+      <CarrierMemoryCard carrierId={carrier.id} initialMemory={initialMemory} />
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { carriers } from "@/db/schema";
 import { carrierSchema } from "@/lib/validations/carrier";
+import { setCarrierMemory } from "@/lib/carrier-memory";
 
 function emptyToNull(value: string | undefined) {
   const trimmed = value?.trim();
@@ -56,6 +57,17 @@ export async function updateCarrier(id: string, input: unknown) {
   revalidatePath("/carriers");
   revalidatePath(`/carriers/${id}`);
   return { ok: true };
+}
+
+// Overwrites a carrier's AI working-memory profile (edited by hand in the UI).
+export async function updateCarrierMemory(id: string, content: string) {
+  try {
+    await setCarrierMemory(id, content);
+    revalidatePath(`/carriers/${id}`);
+    return { ok: true };
+  } catch {
+    return { error: "Failed to save carrier memory" };
+  }
 }
 
 export async function deleteCarrier(id: string) {
