@@ -53,7 +53,6 @@ export function CarriersTable({ carriers }: { carriers: Carrier[] }) {
             <TableHead>Name</TableHead>
             <TableHead>MC number</TableHead>
             <TableHead>Contact</TableHead>
-            <TableHead>Email</TableHead>
             <TableHead>Status</TableHead>
             <TableHead className="text-right">Actions</TableHead>
           </TableRow>
@@ -71,7 +70,6 @@ export function CarriersTable({ carriers }: { carriers: Carrier[] }) {
               </TableCell>
               <TableCell>{carrier.mcNumber ?? "—"}</TableCell>
               <TableCell>{carrier.contactName ?? "—"}</TableCell>
-              <TableCell>{carrier.email ?? "—"}</TableCell>
               <TableCell>
                 <Badge
                   variant={carrier.status === "active" ? "default" : "outline"}

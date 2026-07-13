@@ -1,6 +1,7 @@
 import {
   date,
   integer,
+  numeric,
   pgEnum,
   pgTable,
   text,
@@ -38,7 +39,46 @@ export const carriers = pgTable("carriers", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+export const outreachStatus = pgEnum("outreach_status", [
+  "sent",
+  "replied",
+  "failed",
+]);
+
+export const replyIntent = pgEnum("reply_intent", [
+  "quote",
+  "decline",
+  "question",
+  "other",
+]);
+
+// One row per rate-request email sent to a carrier for a shipment.
+export const carrierOutreach = pgTable("carrier_outreach", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  shipmentId: uuid("shipment_id")
+    .notNull()
+    .references(() => shipments.id, { onDelete: "cascade" }),
+  carrierId: uuid("carrier_id")
+    .notNull()
+    .references(() => carriers.id, { onDelete: "cascade" }),
+  // Unique token embedded in the reply-to address to correlate inbound replies.
+  replyToken: text("reply_token").notNull().unique(),
+  resendEmailId: text("resend_email_id"),
+  status: outreachStatus("status").notNull().default("sent"),
+  // Filled in by the webhook after a reply is classified + extracted.
+  intent: replyIntent("intent"),
+  quotedAmount: numeric("quoted_amount"),
+  quotedCurrency: text("quoted_currency"),
+  transitDays: integer("transit_days"),
+  replyNotes: text("reply_notes"),
+  replyText: text("reply_text"),
+  repliedAt: timestamp("replied_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
 export type Shipment = typeof shipments.$inferSelect;
 export type NewShipment = typeof shipments.$inferInsert;
 export type Carrier = typeof carriers.$inferSelect;
 export type NewCarrier = typeof carriers.$inferInsert;
+export type CarrierOutreach = typeof carrierOutreach.$inferSelect;
+export type NewCarrierOutreach = typeof carrierOutreach.$inferInsert;

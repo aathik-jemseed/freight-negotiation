@@ -7,19 +7,26 @@ import { MastraCompositeStore } from '@mastra/core/storage';
 import { Observability, MastraStorageExporter, MastraPlatformExporter, SensitiveDataFilter } from '@mastra/observability';
 import { weatherWorkflow } from './workflows/weather-workflow';
 import { weatherAgent } from './agents/weather-agent';
+import { carrierReplyAgent } from './agents/carrier-reply-agent';
 
 
 export const mastra = new Mastra({
   workflows: { weatherWorkflow },
-  agents: { weatherAgent },
+  agents: { weatherAgent, carrierReplyAgent },
   storage: new MastraCompositeStore({
     id: 'composite-storage',
     default: new LibSQLStore({
       id: "mastra-storage",
-      url: "file:./mastra.db",
+      // Relative to each process's CWD, which differs between `next dev` (project
+      // root) and `mastra dev` (bundled output). Writing into src/mastra/public
+      // keeps both processes' local DB files inside already-gitignored locations
+      // instead of scattering them in the project root.
+      url: "file:./src/mastra/public/mastra.db",
     }),
     domains: {
-      observability: await new DuckDBStore().getStore('observability'),
+      observability: await new DuckDBStore({
+        path: "./src/mastra/public/mastra.duckdb",
+      }).getStore('observability'),
     }
   }),
   logger: new PinoLogger({

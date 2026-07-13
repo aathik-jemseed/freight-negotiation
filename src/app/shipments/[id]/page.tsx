@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { ArrowLeftIcon } from "lucide-react";
 
 import { db } from "@/db";
-import { shipments } from "@/db/schema";
+import { carrierOutreach, carriers, shipments } from "@/db/schema";
+import type { CarrierOutreach } from "@/db/schema";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,10 +14,30 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { ContactCarriersButton } from "@/components/shipments/contact-carriers-button";
 import { formatDate } from "@/lib/format";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const outreachStatusVariant: Record<
+  CarrierOutreach["status"],
+  "default" | "secondary" | "destructive" | "outline"
+> = {
+  sent: "secondary",
+  replied: "default",
+  failed: "destructive",
+};
+
+const intentVariant: Record<
+  NonNullable<CarrierOutreach["intent"]>,
+  "default" | "secondary" | "destructive" | "outline"
+> = {
+  quote: "default",
+  decline: "destructive",
+  question: "secondary",
+  other: "outline",
+};
 
 function Field({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -25,6 +46,13 @@ function Field({ label, value }: { label: string; value: React.ReactNode }) {
       <dd className="text-sm font-medium">{value}</dd>
     </div>
   );
+}
+
+function formatQuote(amount: string | null, currency: string | null) {
+  if (amount == null) return null;
+  const num = Number(amount);
+  const value = Number.isNaN(num) ? amount : num.toLocaleString();
+  return `${currency ? `${currency} ` : ""}${value}`;
 }
 
 export default async function ShipmentDetailPage({
@@ -43,6 +71,25 @@ export default async function ShipmentDetailPage({
 
   if (!shipment) notFound();
 
+  const outreach = await db
+    .select({
+      id: carrierOutreach.id,
+      status: carrierOutreach.status,
+      intent: carrierOutreach.intent,
+      quotedAmount: carrierOutreach.quotedAmount,
+      quotedCurrency: carrierOutreach.quotedCurrency,
+      transitDays: carrierOutreach.transitDays,
+      replyNotes: carrierOutreach.replyNotes,
+      repliedAt: carrierOutreach.repliedAt,
+      createdAt: carrierOutreach.createdAt,
+      carrierName: carriers.name,
+      carrierEmail: carriers.email,
+    })
+    .from(carrierOutreach)
+    .innerJoin(carriers, eq(carrierOutreach.carrierId, carriers.id))
+    .where(eq(carrierOutreach.shipmentId, id))
+    .orderBy(desc(carrierOutreach.createdAt));
+
   return (
     <div className="space-y-6">
       <Button asChild variant="ghost" size="sm" className="-ml-2">
@@ -53,11 +100,14 @@ export default async function ShipmentDetailPage({
       </Button>
 
       <Card>
-        <CardHeader>
+        <CardHeader className="flex flex-row items-start justify-between gap-3">
           <CardTitle className="flex items-center gap-3">
             {shipment.origin} → {shipment.destination}
             <Badge variant="outline">{shipment.status}</Badge>
           </CardTitle>
+          {shipment.status === "requested" ? (
+            <ContactCarriersButton shipmentId={shipment.id} />
+          ) : null}
         </CardHeader>
         <CardContent>
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
@@ -71,6 +121,76 @@ export default async function ShipmentDetailPage({
             <Field label="Status" value={shipment.status} />
             <Field label="Created" value={formatDate(shipment.createdAt)} />
           </dl>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Carrier outreach</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {outreach.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No carriers contacted yet.
+              {shipment.status === "requested"
+                ? " Use “Contact carriers” to request rates."
+                : ""}
+            </p>
+          ) : (
+            <ul className="divide-y">
+              {outreach.map((row) => {
+                const quote = formatQuote(row.quotedAmount, row.quotedCurrency);
+                return (
+                  <li
+                    key={row.id}
+                    className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium">
+                          {row.carrierName}
+                        </span>
+                        <Badge variant={outreachStatusVariant[row.status]}>
+                          {row.status}
+                        </Badge>
+                        {row.intent ? (
+                          <Badge variant={intentVariant[row.intent]}>
+                            {row.intent}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {row.carrierEmail}
+                      </p>
+                      {row.replyNotes ? (
+                        <p className="text-sm text-muted-foreground">
+                          {row.replyNotes}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="space-y-1 text-sm sm:text-right">
+                      {quote ? (
+                        <div className="font-semibold">{quote}</div>
+                      ) : (
+                        <div className="text-muted-foreground">No quote yet</div>
+                      )}
+                      {row.transitDays != null ? (
+                        <div className="text-xs text-muted-foreground">
+                          {row.transitDays} day
+                          {row.transitDays === 1 ? "" : "s"} transit
+                        </div>
+                      ) : null}
+                      <div className="text-xs text-muted-foreground">
+                        {row.repliedAt
+                          ? `Replied ${formatDate(row.repliedAt)}`
+                          : `Sent ${formatDate(row.createdAt)}`}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </CardContent>
       </Card>
     </div>
