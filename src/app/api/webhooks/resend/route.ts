@@ -7,6 +7,7 @@ import { carrierOutreach, outreachMessages, shipments } from "@/db/schema";
 import { resend } from "@/lib/resend";
 import { mastra } from "@/mastra";
 import { getCarrierMemory, setCarrierMemory } from "@/lib/carrier-memory";
+import { mergeReplySummary } from "@/lib/reply-summary";
 
 type Reply = z.infer<typeof replySchema>;
 
@@ -80,18 +81,14 @@ export async function POST(req: Request) {
     body,
   });
 
-  // Update the denormalized latest-reply summary on the outreach row (latest wins).
+  // Merge into the denormalized summary without wiping a quote/transit already on
+  // record when a later reply carries none (see mergeReplySummary).
   await db
     .update(carrierOutreach)
     .set({
       status: "replied",
-      intent: reply.intent,
-      quotedAmount:
-        reply.quotedAmount == null ? null : String(reply.quotedAmount),
-      quotedCurrency: reply.currency,
-      transitDays: reply.transitDays,
-      replyNotes: reply.notes,
       repliedAt: new Date(),
+      ...mergeReplySummary(outreach, reply),
     })
     .where(eq(carrierOutreach.id, outreach.id));
 
