@@ -4,8 +4,14 @@ import { formatDate } from "@/lib/format";
 type RenderInput = {
   shipment: Shipment;
   carrier: Carrier;
-  // Optional AI-drafted opening line tailored to the carrier's profile.
-  personalNote?: string;
+  // AI-drafted prose in the configured writing style. `opening` comes after the
+  // greeting (falls back to a default line); `closing` comes before the sign-off
+  // (omitted when absent). Both optional so the email still renders if drafting
+  // failed.
+  opening?: string;
+  closing?: string;
+  // Configured sign-off name (defaults to "Freight Desk").
+  signOffName?: string;
 };
 
 type RenderedEmail = {
@@ -14,26 +20,34 @@ type RenderedEmail = {
   text: string;
 };
 
+const DEFAULT_OPENING =
+  "We have a shipment that needs a carrier and would like your best all-in rate.";
+
 // Builds the rate-request email sent to a carrier. Carriers are asked to reply
-// directly to the email; the reply-to address carries a correlation token.
+// directly to the email; the reply-to address carries a correlation token. The
+// greeting, shipment-details table, and sign-off are deterministic; the opening
+// and closing prose are supplied by the Carrier Communication Agent.
 export function renderRateRequestEmail({
   shipment,
   carrier,
-  personalNote,
+  opening,
+  closing,
+  signOffName,
 }: RenderInput): RenderedEmail {
   const greetingName = carrier.contactName ?? carrier.name;
   const lane = `${shipment.origin} → ${shipment.destination}`;
   const weight = `${shipment.weightKg.toLocaleString()} kg`;
   const pickup = formatDate(shipment.pickupDate);
-  const note = personalNote?.trim();
+  const openingLine = opening?.trim() || DEFAULT_OPENING;
+  const closingLine = closing?.trim();
+  const signOff = signOffName?.trim() || "Freight Desk";
 
   const subject = `Rate request: ${lane} (pickup ${pickup})`;
 
   const text = [
     `Hi ${greetingName},`,
     "",
-    ...(note ? [note, ""] : []),
-    `We have a shipment that needs a carrier and would like your best all-in rate.`,
+    openingLine,
     "",
     `Origin: ${shipment.origin}`,
     `Destination: ${shipment.destination}`,
@@ -41,16 +55,16 @@ export function renderRateRequestEmail({
     `Pickup date: ${pickup}`,
     "",
     `Please reply to this email with your all-in rate and estimated transit time.`,
+    ...(closingLine ? ["", closingLine] : []),
     "",
     `Thanks,`,
-    `Freight Desk`,
+    signOff,
   ].join("\n");
 
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #111827; line-height: 1.6;">
       <p>Hi ${escapeHtml(greetingName)},</p>
-      ${note ? `<p>${escapeHtml(note)}</p>` : ""}
-      <p>We have a shipment that needs a carrier and would like your best all-in rate.</p>
+      <p>${escapeHtml(openingLine)}</p>
       <table style="border-collapse: collapse; margin: 16px 0;">
         <tbody>
           <tr><td style="padding: 4px 16px 4px 0; color: #6b7280;">Origin</td><td style="padding: 4px 0; font-weight: 600;">${escapeHtml(shipment.origin)}</td></tr>
@@ -60,7 +74,8 @@ export function renderRateRequestEmail({
         </tbody>
       </table>
       <p><strong>Please reply to this email</strong> with your all-in rate and estimated transit time.</p>
-      <p>Thanks,<br />Freight Desk</p>
+      ${closingLine ? `<p>${escapeHtml(closingLine)}</p>` : ""}
+      <p>Thanks,<br />${escapeHtml(signOff)}</p>
     </div>
   `.trim();
 

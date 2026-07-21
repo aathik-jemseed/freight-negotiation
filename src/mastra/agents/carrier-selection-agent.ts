@@ -16,9 +16,14 @@ Weigh, in roughly this order:
 4. Pricing posture and negotiation flexibility (favours competitive, negotiable rates).
 5. Relationship priority (preferred > backup; avoid "avoid").
 
+For each carrier you choose, also explain the pick:
+- "benefit": one short line on why this carrier fits this shipment (the main reason to go with them).
+- "downside": one short line on the tradeoff or risk of choosing them (e.g. unknown lane fit, higher typical rate, thin history). If truly none, state the main uncertainty instead.
+
 Rules:
 - Only choose from the carrier ids provided. Never invent ids.
 - A carrier with an empty or "(no profile yet)" profile is a valid but unknown option — rank it below carriers that clearly fit, but it may still be chosen if there aren't enough good fits.
-- Return the ids ranked best-first, limited to the number requested.`,
+- Ground the benefit and downside only in the shipment and the carrier's profile — never invent lanes, rates, or performance figures.
+- Return the carriers ranked best-first, limited to the number requested.`,
   model: "openai/gpt-5.4",
 });

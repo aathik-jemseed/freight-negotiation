@@ -6,12 +6,18 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/db";
-import { carrierOutreach, carriers, shipments } from "@/db/schema";
+import {
+  carrierOutreach,
+  carriers,
+  outreachMessages,
+  shipments,
+} from "@/db/schema";
 import type { Carrier, Shipment } from "@/db/schema";
 import { shipmentSchema } from "@/lib/validations/shipment";
 import { resend } from "@/lib/resend";
 import { renderRateRequestEmail } from "@/lib/email/rate-request";
 import { getCarrierMemory } from "@/lib/carrier-memory";
+import { getSettings } from "@/lib/settings";
 import { mastra } from "@/mastra";
 
 const CARRIERS_TO_CONTACT = 3;
@@ -74,7 +80,8 @@ export async function contactCarriers(shipmentId: string) {
   // Rank carriers by fit using their working-memory profiles instead of picking
   // at random. `profiles` (keyed by carrier id) is reused below to personalize
   // each email.
-  const { chosen, profiles } = await selectCarriers(shipment, active);
+  const { chosen, profiles, rationale } = await selectCarriers(shipment, active);
+  const settings = await getSettings();
 
   const from = process.env.RESEND_FROM ?? "onboarding@resend.dev";
   const inboundDomain = process.env.RESEND_INBOUND_DOMAIN;
@@ -85,15 +92,18 @@ export async function contactCarriers(shipmentId: string) {
     const replyTo = inboundDomain
       ? `reply-${token}@${inboundDomain}`
       : undefined;
-    const personalNote = await draftPersonalNote(
+    const prose = await draftEmailProse(
       carrier,
       shipment,
       profiles.get(carrier.id),
+      settings.writingStyle,
     );
     const { subject, html, text } = renderRateRequestEmail({
       shipment,
       carrier,
-      personalNote: personalNote ?? undefined,
+      opening: prose?.opening,
+      closing: prose?.closing,
+      signOffName: settings.signOffName,
     });
 
     let resendEmailId: string | null = null;
@@ -117,12 +127,25 @@ export async function contactCarriers(shipmentId: string) {
       failed = true;
     }
 
-    await db.insert(carrierOutreach).values({
-      shipmentId,
-      carrierId: carrier.id,
-      replyToken: token,
-      resendEmailId,
-      status: failed ? "failed" : "sent",
+    const [outreachRow] = await db
+      .insert(carrierOutreach)
+      .values({
+        shipmentId,
+        carrierId: carrier.id,
+        replyToken: token,
+        resendEmailId,
+        status: failed ? "failed" : "sent",
+        selectionRationale: rationale.get(carrier.id) ?? null,
+      })
+      .returning({ id: carrierOutreach.id });
+
+    // Record the outbound rate-request as the first message in the thread. Stored
+    // even on a failed send so the attempted email is still visible.
+    await db.insert(outreachMessages).values({
+      outreachId: outreachRow.id,
+      direction: "outbound",
+      subject,
+      body: text,
     });
   }
 
@@ -140,7 +163,17 @@ export async function contactCarriers(shipmentId: string) {
   return { ok: true, contacted: sent };
 }
 
-const selectionSchema = z.object({ carrierIds: z.array(z.string()) });
+type Rationale = { benefit: string; downside: string };
+
+const selectionSchema = z.object({
+  selections: z.array(
+    z.object({
+      carrierId: z.string(),
+      benefit: z.string(),
+      downside: z.string(),
+    }),
+  ),
+});
 
 // Loads each carrier's working-memory profile into `into`, keyed by id.
 // Resilient: a carrier the Mastra server can't answer for is simply left out.
@@ -164,13 +197,18 @@ async function loadProfiles(list: Carrier[], into: Map<string, string>) {
 async function selectCarriers(
   shipment: Shipment,
   active: Carrier[],
-): Promise<{ chosen: Carrier[]; profiles: Map<string, string> }> {
+): Promise<{
+  chosen: Carrier[];
+  profiles: Map<string, string>;
+  rationale: Map<string, Rationale>;
+}> {
   const profiles = new Map<string, string>();
+  const rationale = new Map<string, Rationale>();
   await loadProfiles(active, profiles);
 
-  // Nothing to rank — contact everyone.
+  // Nothing to rank — contact everyone (no rationale captured).
   if (active.length <= CARRIERS_TO_CONTACT) {
-    return { chosen: active, profiles };
+    return { chosen: active, profiles, rationale };
   }
 
   try {
@@ -193,7 +231,7 @@ Candidate carriers:
 
 ${roster}
 
-Choose the ${CARRIERS_TO_CONTACT} carriers best suited to this shipment. Return their ids, best-first.`;
+Choose the ${CARRIERS_TO_CONTACT} carriers best suited to this shipment, best-first. For each, give a one-line benefit and a one-line downside.`;
 
     const { object } = await mastra
       .getAgent("carrierSelectionAgent")
@@ -201,44 +239,73 @@ Choose the ${CARRIERS_TO_CONTACT} carriers best suited to this shipment. Return 
 
     const byId = new Map(active.map((c) => [c.id, c] as const));
     const chosen: Carrier[] = [];
-    for (const id of object.carrierIds) {
-      const carrier = byId.get(id);
-      if (carrier && !chosen.includes(carrier)) chosen.push(carrier);
+    for (const sel of object.selections) {
+      const carrier = byId.get(sel.carrierId);
+      if (carrier && !chosen.includes(carrier)) {
+        chosen.push(carrier);
+        rationale.set(carrier.id, {
+          benefit: sel.benefit,
+          downside: sel.downside,
+        });
+      }
       if (chosen.length >= CARRIERS_TO_CONTACT) break;
     }
-    // Top up if the model returned too few valid ids.
+    // Top up if the model returned too few valid ids (topped-up picks have no rationale).
     for (const carrier of active) {
       if (chosen.length >= CARRIERS_TO_CONTACT) break;
       if (!chosen.includes(carrier)) chosen.push(carrier);
     }
-    return { chosen: chosen.slice(0, CARRIERS_TO_CONTACT), profiles };
+    return {
+      chosen: chosen.slice(0, CARRIERS_TO_CONTACT),
+      profiles,
+      rationale,
+    };
   } catch {
     // Ranking unavailable — fall back to a random subset (previous behaviour).
     const shuffled = [...active].sort(() => Math.random() - 0.5);
-    return { chosen: shuffled.slice(0, CARRIERS_TO_CONTACT), profiles };
+    return {
+      chosen: shuffled.slice(0, CARRIERS_TO_CONTACT),
+      profiles,
+      rationale,
+    };
   }
 }
 
-// Uses the carrier's profile to draft a one-line personalized opener for the
-// rate-request email. Returns null when there's no profile or drafting fails.
-async function draftPersonalNote(
+// Drafts the email's opening + closing prose in the broker's configured writing
+// style, personalized with the carrier's profile when available. Returns null on
+// failure so outreach falls back to the static template copy and never breaks.
+async function draftEmailProse(
   carrier: Carrier,
   shipment: Shipment,
   profile: string | undefined,
-): Promise<string | null> {
-  if (!profile?.trim()) return null;
+  writingStyle: string,
+): Promise<{ opening: string; closing: string } | null> {
   try {
-    const { object } = await mastra.getAgent("carrierAgent").generate(
-      `Carrier profile:
-${profile}
+    const { object } = await mastra
+      .getAgent("carrierCommunicationAgent")
+      .generate(
+        `WRITING STYLE:
+${writingStyle}
 
-Shipment: ${shipment.origin} → ${shipment.destination}, ${shipment.weightKg} kg, pickup ${shipment.pickupDate}.
+Carrier: ${carrier.name}${
+          carrier.contactName ? ` (contact: ${carrier.contactName})` : ""
+        }
+Carrier profile:
+${profile?.trim() || "(no profile yet)"}
 
-Write ONE short, friendly sentence (max ~25 words) to open a rate-request email to ${carrier.name}, referencing something specific and relevant from their profile (e.g. a preferred lane, equipment, or prior relationship). Plain text only — no greeting, no sign-off. If the profile has no useful specifics, return an empty string.`,
-      { structuredOutput: { schema: z.object({ note: z.string() }) } },
-    );
-    const note = object.note?.trim();
-    return note ? note : null;
+Shipment lane: ${shipment.origin} → ${shipment.destination} (${shipment.weightKg} kg, pickup ${shipment.pickupDate}).
+
+Write the opening and closing prose for the rate-request email.`,
+        {
+          structuredOutput: {
+            schema: z.object({ opening: z.string(), closing: z.string() }),
+          },
+        },
+      );
+    const opening = object.opening?.trim() ?? "";
+    const closing = object.closing?.trim() ?? "";
+    if (!opening && !closing) return null;
+    return { opening, closing };
   } catch {
     return null;
   }

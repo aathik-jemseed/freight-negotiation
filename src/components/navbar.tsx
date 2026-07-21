@@ -17,6 +17,11 @@ const links = [
     label: "Carriers",
     match: (p: string) => p.startsWith("/carriers"),
   },
+  {
+    href: "/settings",
+    label: "Settings",
+    match: (p: string) => p.startsWith("/settings"),
+  },
 ];
 
 export function Navbar() {

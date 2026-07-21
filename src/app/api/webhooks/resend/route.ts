@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/db";
-import { carrierOutreach, shipments } from "@/db/schema";
+import { carrierOutreach, outreachMessages, shipments } from "@/db/schema";
 import { resend } from "@/lib/resend";
 import { mastra } from "@/mastra";
 import { getCarrierMemory, setCarrierMemory } from "@/lib/carrier-memory";
@@ -72,6 +72,15 @@ export async function POST(req: Request) {
 
   const reply = await processReply(body);
 
+  // Append the reply to the thread — never overwrite, so multiple replies form a
+  // full back-and-forth conversation.
+  await db.insert(outreachMessages).values({
+    outreachId: outreach.id,
+    direction: "inbound",
+    body,
+  });
+
+  // Update the denormalized latest-reply summary on the outreach row (latest wins).
   await db
     .update(carrierOutreach)
     .set({
@@ -82,7 +91,6 @@ export async function POST(req: Request) {
       quotedCurrency: reply.currency,
       transitDays: reply.transitDays,
       replyNotes: reply.notes,
-      replyText: body,
       repliedAt: new Date(),
     })
     .where(eq(carrierOutreach.id, outreach.id));

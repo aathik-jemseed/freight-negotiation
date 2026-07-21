@@ -1,10 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { desc, eq } from "drizzle-orm";
+import { asc, desc, eq } from "drizzle-orm";
 import { ArrowLeftIcon } from "lucide-react";
 
 import { db } from "@/db";
-import { carrierOutreach, carriers, shipments } from "@/db/schema";
+import {
+  carrierOutreach,
+  carriers,
+  outreachMessages,
+  shipments,
+} from "@/db/schema";
 import type { CarrierOutreach } from "@/db/schema";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +20,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { ContactCarriersButton } from "@/components/shipments/contact-carriers-button";
+import { CarrierEmailThread } from "@/components/shipments/carrier-email-thread";
 import { formatDate } from "@/lib/format";
 
 const UUID_RE =
@@ -80,6 +86,7 @@ export default async function ShipmentDetailPage({
       quotedCurrency: carrierOutreach.quotedCurrency,
       transitDays: carrierOutreach.transitDays,
       replyNotes: carrierOutreach.replyNotes,
+      selectionRationale: carrierOutreach.selectionRationale,
       repliedAt: carrierOutreach.repliedAt,
       createdAt: carrierOutreach.createdAt,
       carrierName: carriers.name,
@@ -89,6 +96,31 @@ export default async function ShipmentDetailPage({
     .innerJoin(carriers, eq(carrierOutreach.carrierId, carriers.id))
     .where(eq(carrierOutreach.shipmentId, id))
     .orderBy(desc(carrierOutreach.createdAt));
+
+  // Full message history for this shipment's outreach, oldest-first, grouped by
+  // outreach id so each carrier row can render its own thread.
+  const messages = await db
+    .select({
+      outreachId: outreachMessages.outreachId,
+      direction: outreachMessages.direction,
+      subject: outreachMessages.subject,
+      body: outreachMessages.body,
+      createdAt: outreachMessages.createdAt,
+    })
+    .from(outreachMessages)
+    .innerJoin(
+      carrierOutreach,
+      eq(outreachMessages.outreachId, carrierOutreach.id),
+    )
+    .where(eq(carrierOutreach.shipmentId, id))
+    .orderBy(asc(outreachMessages.createdAt));
+
+  const messagesByOutreach = new Map<string, typeof messages>();
+  for (const message of messages) {
+    const thread = messagesByOutreach.get(message.outreachId);
+    if (thread) thread.push(message);
+    else messagesByOutreach.set(message.outreachId, [message]);
+  }
 
   return (
     <div className="space-y-6">
@@ -143,8 +175,9 @@ export default async function ShipmentDetailPage({
                 return (
                   <li
                     key={row.id}
-                    className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between"
+                    className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0"
                   >
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-medium">
@@ -162,6 +195,22 @@ export default async function ShipmentDetailPage({
                       <p className="text-xs text-muted-foreground">
                         {row.carrierEmail}
                       </p>
+                      {row.selectionRationale ? (
+                        <div className="space-y-0.5 text-xs">
+                          <p className="font-medium text-muted-foreground">
+                            Why picked
+                          </p>
+                          <p>
+                            <span className="text-muted-foreground">
+                              Benefit:{" "}
+                            </span>
+                            {row.selectionRationale.benefit}
+                          </p>
+                          <p className="text-muted-foreground">
+                            Downside: {row.selectionRationale.downside}
+                          </p>
+                        </div>
+                      ) : null}
                       {row.replyNotes ? (
                         <p className="text-sm text-muted-foreground">
                           {row.replyNotes}
@@ -186,6 +235,12 @@ export default async function ShipmentDetailPage({
                           : `Sent ${formatDate(row.createdAt)}`}
                       </div>
                     </div>
+                    </div>
+                    <CarrierEmailThread
+                      messages={messagesByOutreach.get(row.id) ?? []}
+                      carrierEmail={row.carrierEmail}
+                      status={row.status}
+                    />
                   </li>
                 );
               })}

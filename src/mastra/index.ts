@@ -10,6 +10,7 @@ import { weatherAgent } from './agents/weather-agent';
 import { carrierReplyAgent } from './agents/carrier-reply-agent';
 import { carrierAgent } from './agents/carrier-agent';
 import { carrierSelectionAgent } from './agents/carrier-selection-agent';
+import { carrierCommunicationAgent } from './agents/carrier-communication-agent';
 
 // The local LibSQL store needs an absolute, existing directory. `next dev` and
 // `mastra dev`'s server load this module from different CWDs (project root vs
@@ -23,7 +24,13 @@ mkdirSync(localStoreDir, { recursive: true });
 
 export const mastra = new Mastra({
   workflows: { weatherWorkflow },
-  agents: { weatherAgent, carrierReplyAgent, carrierAgent, carrierSelectionAgent },
+  agents: {
+    weatherAgent,
+    carrierReplyAgent,
+    carrierAgent,
+    carrierSelectionAgent,
+    carrierCommunicationAgent,
+  },
   // Single LibSQL store for all domains (memory, workflows, observability).
   // LibSQL supports concurrent multi-process access, so `next dev` and
   // `mastra dev` can share it — unlike DuckDB, which locks the file per process.
