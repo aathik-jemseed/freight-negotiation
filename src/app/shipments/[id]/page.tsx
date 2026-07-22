@@ -7,10 +7,15 @@ import { db } from "@/db";
 import {
   carrierOutreach,
   carriers,
+  negotiationRounds,
   outreachMessages,
   shipments,
 } from "@/db/schema";
 import type { CarrierOutreach } from "@/db/schema";
+import {
+  NegotiationCard,
+  type NegotiationCardData,
+} from "@/components/shipments/negotiation-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -120,6 +125,34 @@ export default async function ShipmentDetailPage({
     const thread = messagesByOutreach.get(message.outreachId);
     if (thread) thread.push(message);
     else messagesByOutreach.set(message.outreachId, [message]);
+  }
+
+  // Latest negotiation decision per outreach (asc by round -> last write wins).
+  const negotiationRows = await db
+    .select({
+      id: negotiationRounds.id,
+      outreachId: negotiationRounds.outreachId,
+      round: negotiationRounds.round,
+      status: negotiationRounds.status,
+      carrierQuote: negotiationRounds.carrierQuote,
+      marketEstimate: negotiationRounds.marketEstimate,
+      gameParams: negotiationRounds.gameParams,
+      decision: negotiationRounds.decision,
+      euTable: negotiationRounds.euTable,
+      draftSubject: negotiationRounds.draftSubject,
+      draftBody: negotiationRounds.draftBody,
+    })
+    .from(negotiationRounds)
+    .innerJoin(
+      carrierOutreach,
+      eq(negotiationRounds.outreachId, carrierOutreach.id),
+    )
+    .where(eq(carrierOutreach.shipmentId, id))
+    .orderBy(asc(negotiationRounds.round));
+
+  const latestRoundByOutreach = new Map<string, NegotiationCardData>();
+  for (const r of negotiationRows) {
+    latestRoundByOutreach.set(r.outreachId, r);
   }
 
   return (
@@ -236,6 +269,9 @@ export default async function ShipmentDetailPage({
                       </div>
                     </div>
                     </div>
+                    {latestRoundByOutreach.has(row.id) ? (
+                      <NegotiationCard round={latestRoundByOutreach.get(row.id)!} />
+                    ) : null}
                     <CarrierEmailThread
                       messages={messagesByOutreach.get(row.id) ?? []}
                       carrierEmail={row.carrierEmail}

@@ -1,4 +1,5 @@
 import {
+  boolean,
   date,
   integer,
   jsonb,
@@ -9,6 +10,13 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
+
+import type {
+  EuTableRow,
+  GameParams,
+  MarketEstimate,
+  NegotiationDecision,
+} from "../lib/negotiation/types";
 
 export const shipmentStatus = pgEnum("shipment_status", [
   "requested",
@@ -53,6 +61,24 @@ export const replyIntent = pgEnum("reply_intent", [
   "other",
 ]);
 
+// Final resolution of a carrier negotiation (denormalized onto the outreach row
+// for quick UI badges; the live/pending decision lives on negotiation_rounds).
+export const negotiationOutcome = pgEnum("negotiation_outcome", [
+  "agreed",
+  "rejected",
+  "expired",
+]);
+
+// Lifecycle of a single decision (turn). A decision starts "pending" human
+// approval; a later carrier reply that arrives first "supersedes" it.
+export const negotiationRoundStatus = pgEnum("negotiation_round_status", [
+  "pending",
+  "approved",
+  "sent",
+  "rejected",
+  "superseded",
+]);
+
 // One row per rate-request email sent to a carrier for a shipment.
 export const carrierOutreach = pgTable("carrier_outreach", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -81,6 +107,8 @@ export const carrierOutreach = pgTable("carrier_outreach", {
   transitDays: integer("transit_days"),
   replyNotes: text("reply_notes"),
   repliedAt: timestamp("replied_at"),
+  // Set once the negotiation for this outreach resolves. Null while in progress.
+  negotiationOutcome: negotiationOutcome("negotiation_outcome"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
@@ -104,6 +132,66 @@ export const outreachMessages = pgTable("outreach_messages", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+// One row per negotiation turn (round) for an outreach. Appended, never
+// overwritten — the full round-by-round decision trail with the game parameters
+// and expected-utility table, so every move the Negotiation Agent makes is
+// auditable and reproducible. The draft email is held here until a human approves
+// it (status "pending" -> "approved"/"sent"); a reply that arrives while a
+// decision is still pending marks it "superseded".
+export const negotiationRounds = pgTable("negotiation_rounds", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  outreachId: uuid("outreach_id")
+    .notNull()
+    .references(() => carrierOutreach.id, { onDelete: "cascade" }),
+  // 1 for the carrier's first quote, incremented each subsequent reply.
+  round: integer("round").notNull(),
+  // The carrier's all-in quote this turn responds to.
+  carrierQuote: numeric("carrier_quote"),
+  // Market picture Z(t) used this turn.
+  marketEstimate: jsonb("market_estimate").$type<MarketEstimate>(),
+  // Carrier-specific game parameters G(i,t) produced by the game agent (LLM).
+  gameParams: jsonb("game_params").$type<GameParams>(),
+  // The structured decision handed to the communication agent (solver output).
+  decision: jsonb("decision").$type<NegotiationDecision>(),
+  // Per-candidate expected-utility breakdown from the solver.
+  euTable: jsonb("eu_table").$type<EuTableRow[]>(),
+  // The drafted accept/counter email, awaiting approval before it is sent. The
+  // opening/closing prose is kept separately so an edited rate re-renders the
+  // deterministic rate line without re-invoking the drafting agent.
+  draftSubject: text("draft_subject"),
+  draftBody: text("draft_body"),
+  draftOpening: text("draft_opening"),
+  draftClosing: text("draft_closing"),
+  status: negotiationRoundStatus("status").notNull().default("pending"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+// One row per completed negotiation, written when a carrier is booked. Provides
+// the numeric priors (opening/accepted rates, concession, rounds, reliability)
+// that condition the Bayesian game constructed for the carrier's NEXT shipment.
+export const carrierNegotiationOutcomes = pgTable(
+  "carrier_negotiation_outcomes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    carrierId: uuid("carrier_id")
+      .notNull()
+      .references(() => carriers.id, { onDelete: "cascade" }),
+    outreachId: uuid("outreach_id")
+      .notNull()
+      .references(() => carrierOutreach.id, { onDelete: "cascade" }),
+    lane: text("lane").notNull(),
+    openingRate: numeric("opening_rate"),
+    acceptedRate: numeric("accepted_rate"),
+    totalConcession: numeric("total_concession"),
+    concessionPct: numeric("concession_pct"),
+    rounds: integer("rounds").notNull(),
+    marketEvidenceUsed: boolean("market_evidence_used").notNull().default(false),
+    // Filled post-delivery; null until operational outcomes are known.
+    pickupOnTime: boolean("pickup_on_time"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+);
+
 // Single-row app configuration (id is always SETTINGS_ID). Holds the user-editable
 // writing style + sign-off used when drafting outbound carrier emails.
 export const appSettings = pgTable("app_settings", {
@@ -121,5 +209,11 @@ export type CarrierOutreach = typeof carrierOutreach.$inferSelect;
 export type NewCarrierOutreach = typeof carrierOutreach.$inferInsert;
 export type OutreachMessage = typeof outreachMessages.$inferSelect;
 export type NewOutreachMessage = typeof outreachMessages.$inferInsert;
+export type NegotiationRound = typeof negotiationRounds.$inferSelect;
+export type NewNegotiationRound = typeof negotiationRounds.$inferInsert;
+export type CarrierNegotiationOutcome =
+  typeof carrierNegotiationOutcomes.$inferSelect;
+export type NewCarrierNegotiationOutcome =
+  typeof carrierNegotiationOutcomes.$inferInsert;
 export type AppSettings = typeof appSettings.$inferSelect;
 export type NewAppSettings = typeof appSettings.$inferInsert;

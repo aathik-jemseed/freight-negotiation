@@ -6,11 +6,13 @@ import { PinoLogger } from '@mastra/loggers';
 import { LibSQLStore } from '@mastra/libsql';
 import { Observability, MastraStorageExporter, MastraPlatformExporter, SensitiveDataFilter } from '@mastra/observability';
 import { weatherWorkflow } from './workflows/weather-workflow';
+import { negotiationWorkflow } from './workflows/negotiation-workflow';
 import { weatherAgent } from './agents/weather-agent';
 import { carrierReplyAgent } from './agents/carrier-reply-agent';
 import { carrierAgent } from './agents/carrier-agent';
 import { carrierSelectionAgent } from './agents/carrier-selection-agent';
 import { carrierCommunicationAgent } from './agents/carrier-communication-agent';
+import { negotiationGameAgent } from './agents/negotiation-game-agent';
 
 // The local LibSQL store needs an absolute, existing directory. `next dev` and
 // `mastra dev`'s server load this module from different CWDs (project root vs
@@ -23,13 +25,14 @@ mkdirSync(localStoreDir, { recursive: true });
 
 
 export const mastra = new Mastra({
-  workflows: { weatherWorkflow },
+  workflows: { weatherWorkflow, negotiationWorkflow },
   agents: {
     weatherAgent,
     carrierReplyAgent,
     carrierAgent,
     carrierSelectionAgent,
     carrierCommunicationAgent,
+    negotiationGameAgent,
   },
   // Single LibSQL store for all domains (memory, workflows, observability).
   // LibSQL supports concurrent multi-process access, so `next dev` and

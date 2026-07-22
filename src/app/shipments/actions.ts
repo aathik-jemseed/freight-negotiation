@@ -2,20 +2,23 @@
 
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/db";
 import {
+  carrierNegotiationOutcomes,
   carrierOutreach,
   carriers,
+  negotiationRounds,
   outreachMessages,
   shipments,
 } from "@/db/schema";
-import type { Carrier, Shipment } from "@/db/schema";
+import type { Carrier, NegotiationRound, Shipment } from "@/db/schema";
 import { shipmentSchema } from "@/lib/validations/shipment";
 import { resend } from "@/lib/resend";
 import { renderRateRequestEmail } from "@/lib/email/rate-request";
+import { renderNegotiationEmail } from "@/lib/email/negotiation-reply";
 import { getCarrierMemory } from "@/lib/carrier-memory";
 import { getSettings } from "@/lib/settings";
 import { mastra } from "@/mastra";
@@ -309,4 +312,230 @@ Write the opening and closing prose for the rate-request email.`,
   } catch {
     return null;
   }
+}
+
+const approveSchema = z.object({
+  editedRate: z.coerce.number().positive().optional(),
+});
+
+// Human approval of a pending negotiation decision: renders the (optionally
+// rate-edited) accept/counter email, sends it to the carrier with the SAME reply
+// token so the next reply threads back, records the outbound message, and — for an
+// accept — books the shipment and writes the learning outcome.
+export async function approveNegotiationDecision(
+  roundId: string,
+  input?: { editedRate?: number },
+) {
+  const parsed = approveSchema.safeParse(input ?? {});
+  if (!parsed.success) return { error: "Invalid rate" };
+
+  const [round] = await db
+    .select()
+    .from(negotiationRounds)
+    .where(eq(negotiationRounds.id, roundId))
+    .limit(1);
+  if (!round) return { error: "Decision not found" };
+  if (round.status !== "pending") {
+    return { error: "This decision is no longer actionable" };
+  }
+
+  const decision = round.decision;
+  if (
+    !decision ||
+    (decision.action !== "accept" && decision.action !== "counteroffer")
+  ) {
+    return { error: "This decision has no email to send" };
+  }
+
+  const [outreach] = await db
+    .select()
+    .from(carrierOutreach)
+    .where(eq(carrierOutreach.id, round.outreachId))
+    .limit(1);
+  if (!outreach) return { error: "Outreach not found" };
+
+  const [shipment] = await db
+    .select()
+    .from(shipments)
+    .where(eq(shipments.id, outreach.shipmentId))
+    .limit(1);
+  const [carrier] = await db
+    .select()
+    .from(carriers)
+    .where(eq(carriers.id, outreach.carrierId))
+    .limit(1);
+  if (!shipment || !carrier) return { error: "Shipment or carrier missing" };
+
+  const settings = await getSettings();
+
+  // Apply an edited rate, clamped to the authorised ceiling.
+  const finalDecision =
+    parsed.data.editedRate != null
+      ? {
+          ...decision,
+          proposedRate: Math.min(parsed.data.editedRate, decision.maxRate),
+        }
+      : decision;
+
+  const currency = round.marketEstimate?.currency ?? "GBP";
+  const rendered = renderNegotiationEmail({
+    shipment,
+    carrier,
+    decision: finalDecision,
+    opening: round.draftOpening ?? undefined,
+    closing: round.draftClosing ?? undefined,
+    currency,
+    signOffName: settings.signOffName,
+  });
+
+  const from = process.env.RESEND_FROM ?? "onboarding@resend.dev";
+  const inboundDomain = process.env.RESEND_INBOUND_DOMAIN;
+  const replyTo = inboundDomain
+    ? `reply-${outreach.replyToken}@${inboundDomain}`
+    : undefined;
+
+  try {
+    const { error } = await resend.emails.send({
+      from,
+      to: carrier.email,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+      ...(replyTo ? { replyTo } : {}),
+    });
+    if (error) return { error: "Failed to send email" };
+  } catch {
+    return { error: "Failed to send email" };
+  }
+
+  await db.insert(outreachMessages).values({
+    outreachId: outreach.id,
+    direction: "outbound",
+    subject: rendered.subject,
+    body: rendered.text,
+  });
+
+  await db
+    .update(negotiationRounds)
+    .set({
+      status: "sent",
+      decision: finalDecision,
+      draftSubject: rendered.subject,
+      draftBody: rendered.text,
+    })
+    .where(eq(negotiationRounds.id, roundId));
+
+  if (finalDecision.action === "accept") {
+    await bookOutreach(outreach.id, shipment, carrier, finalDecision.proposedRate);
+  }
+
+  revalidatePath(`/shipments/${outreach.shipmentId}`);
+  revalidatePath(`/carriers/${outreach.carrierId}`);
+  revalidatePath("/");
+  return { ok: true, action: finalDecision.action };
+}
+
+// Human rejection of a pending decision: closes this carrier's negotiation. The
+// shipment stays "negotiating" — other carriers may still be in play.
+export async function rejectNegotiationDecision(roundId: string) {
+  const [round] = await db
+    .select()
+    .from(negotiationRounds)
+    .where(eq(negotiationRounds.id, roundId))
+    .limit(1);
+  if (!round) return { error: "Decision not found" };
+  if (round.status !== "pending") {
+    return { error: "This decision is no longer actionable" };
+  }
+
+  await db
+    .update(negotiationRounds)
+    .set({ status: "rejected" })
+    .where(eq(negotiationRounds.id, roundId));
+  await db
+    .update(carrierOutreach)
+    .set({ negotiationOutcome: "rejected" })
+    .where(eq(carrierOutreach.id, round.outreachId));
+
+  const [outreach] = await db
+    .select({
+      shipmentId: carrierOutreach.shipmentId,
+      carrierId: carrierOutreach.carrierId,
+    })
+    .from(carrierOutreach)
+    .where(eq(carrierOutreach.id, round.outreachId))
+    .limit(1);
+  if (outreach) {
+    revalidatePath(`/shipments/${outreach.shipmentId}`);
+    revalidatePath(`/carriers/${outreach.carrierId}`);
+  }
+  return { ok: true };
+}
+
+// Books the winning carrier and captures the structured learning outcome that
+// conditions this carrier's next negotiation.
+async function bookOutreach(
+  outreachId: string,
+  shipment: Shipment,
+  carrier: Carrier,
+  acceptedRate: number | null,
+) {
+  await db
+    .update(shipments)
+    .set({ status: "booked" })
+    .where(
+      and(eq(shipments.id, shipment.id), eq(shipments.status, "negotiating")),
+    );
+  await db
+    .update(carrierOutreach)
+    .set({ negotiationOutcome: "agreed" })
+    .where(eq(carrierOutreach.id, outreachId));
+  // Every other carrier on this shipment loses.
+  await db
+    .update(carrierOutreach)
+    .set({ negotiationOutcome: "expired" })
+    .where(
+      and(
+        eq(carrierOutreach.shipmentId, shipment.id),
+        ne(carrierOutreach.id, outreachId),
+        isNull(carrierOutreach.negotiationOutcome),
+      ),
+    );
+
+  const rounds = await db
+    .select()
+    .from(negotiationRounds)
+    .where(eq(negotiationRounds.outreachId, outreachId))
+    .orderBy(asc(negotiationRounds.round));
+
+  const openingRate = firstCarrierQuote(rounds);
+  const totalConcession =
+    openingRate != null && acceptedRate != null
+      ? openingRate - acceptedRate
+      : null;
+  const concessionPct =
+    totalConcession != null && openingRate ? totalConcession / openingRate : null;
+  const marketEvidenceUsed = rounds.some(
+    (r) => r.decision?.action === "counteroffer",
+  );
+
+  await db.insert(carrierNegotiationOutcomes).values({
+    carrierId: carrier.id,
+    outreachId,
+    lane: `${shipment.origin} → ${shipment.destination}`,
+    openingRate: openingRate != null ? String(openingRate) : null,
+    acceptedRate: acceptedRate != null ? String(acceptedRate) : null,
+    totalConcession: totalConcession != null ? String(totalConcession) : null,
+    concessionPct: concessionPct != null ? String(concessionPct) : null,
+    rounds: rounds.length,
+    marketEvidenceUsed,
+    pickupOnTime: null,
+  });
+}
+
+function firstCarrierQuote(rounds: NegotiationRound[]): number | null {
+  for (const r of rounds) {
+    if (r.carrierQuote != null) return Number(r.carrierQuote);
+  }
+  return null;
 }

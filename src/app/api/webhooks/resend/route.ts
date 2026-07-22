@@ -8,6 +8,7 @@ import { resend } from "@/lib/resend";
 import { mastra } from "@/mastra";
 import { getCarrierMemory, setCarrierMemory } from "@/lib/carrier-memory";
 import { mergeReplySummary } from "@/lib/reply-summary";
+import { runNegotiationTurn } from "@/lib/negotiation/run";
 
 type Reply = z.infer<typeof replySchema>;
 
@@ -95,6 +96,18 @@ export async function POST(req: Request) {
   // Fold what we learned from this reply into the carrier's profile so future
   // selection and negotiation benefit. Non-fatal: never let it fail the webhook.
   await updateCarrierMemoryFromReply(outreach.carrierId, outreach.shipmentId, reply);
+
+  // If the carrier quoted a rate, run a negotiation turn: the agent decides the
+  // next move and drafts an accept/counter for human approval. The profile update
+  // above runs first so the game is constructed from the freshest memory.
+  // Non-fatal — a failure here must not fail the webhook.
+  if (reply.intent === "quote") {
+    try {
+      await runNegotiationTurn(outreach.id);
+    } catch {
+      // Negotiation just won't advance on this reply.
+    }
+  }
 
   revalidatePath(`/shipments/${outreach.shipmentId}`);
   revalidatePath(`/carriers/${outreach.carrierId}`);
