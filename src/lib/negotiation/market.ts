@@ -13,7 +13,7 @@ export { deriveCommercialContext } from "./limits";
 // continuation value (value of switching). Never fabricated — only carriers that
 // actually replied with a number appear here.
 export async function getCompetingQuotes(
-  shipmentId: string,
+  scope: { experimentalRunId: string | null; shipmentId: string },
   excludeCarrierId: string,
 ): Promise<CompetingQuote[]> {
   const rows = await db
@@ -26,7 +26,9 @@ export async function getCompetingQuotes(
     .innerJoin(carriers, eq(carrierOutreach.carrierId, carriers.id))
     .where(
       and(
-        eq(carrierOutreach.shipmentId, shipmentId),
+        scope.experimentalRunId
+          ? eq(carrierOutreach.experimentalRunId, scope.experimentalRunId)
+          : eq(carrierOutreach.shipmentId, scope.shipmentId),
         ne(carrierOutreach.carrierId, excludeCarrierId),
         isNotNull(carrierOutreach.quotedAmount),
       ),

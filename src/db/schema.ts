@@ -8,15 +8,18 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
 import type {
   EuTableRow,
   GameParams,
+  MatchedCaseSnapshot,
   MarketEstimate,
   NegotiationDecision,
 } from "../lib/negotiation/types";
+import { EXPERIMENTAL_CONDITIONS } from "../lib/negotiation/types";
 
 export const shipmentStatus = pgEnum("shipment_status", [
   "requested",
@@ -26,6 +29,17 @@ export const shipmentStatus = pgEnum("shipment_status", [
 ]);
 
 export const carrierStatus = pgEnum("carrier_status", ["active", "inactive"]);
+
+export const experimentalCondition = pgEnum(
+  "experimental_condition",
+  EXPERIMENTAL_CONDITIONS,
+);
+
+export const experimentalRunStatus = pgEnum("experimental_run_status", [
+  "not_started",
+  "in_progress",
+  "completed",
+]);
 
 export const shipments = pgTable("shipments", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -42,6 +56,8 @@ export const shipments = pgTable("shipments", {
   marketObservedAt: timestamp("market_observed_at", { withTimezone: true }),
   incumbentCompanyFinalRate: numeric("incumbent_company_final_rate"),
   incumbentOutcomeNotes: text("incumbent_outcome_notes"),
+  matchedCaseSnapshot: jsonb("matched_case_snapshot").$type<MatchedCaseSnapshot>(),
+  inputsFrozenAt: timestamp("inputs_frozen_at", { withTimezone: true }),
   status: shipmentStatus("status").notNull().default("requested"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
@@ -78,6 +94,38 @@ export const negotiationOutcome = pgEnum("negotiation_outcome", [
   "expired",
 ]);
 
+// Exactly three rows per shipment: the manually recorded incumbent result and
+// the two Bayesian conditions. This is intentionally not a generic experiment
+// model; it stores only the Chapter 3 run lifecycle and terminal measures.
+export const experimentalRuns = pgTable(
+  "experimental_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    shipmentId: uuid("shipment_id")
+      .notNull()
+      .references(() => shipments.id, { onDelete: "cascade" }),
+    condition: experimentalCondition("condition").notNull(),
+    status: experimentalRunStatus("status").notNull().default("not_started"),
+    resultCarrierId: uuid("result_carrier_id").references(() => carriers.id, {
+      onDelete: "set null",
+    }),
+    resultOutcome: negotiationOutcome("result_outcome"),
+    openingRate: numeric("opening_rate"),
+    finalRate: numeric("final_rate"),
+    rounds: integer("rounds"),
+    notes: text("notes"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("experimental_runs_shipment_condition_idx").on(
+      table.shipmentId,
+      table.condition,
+    ),
+  ],
+);
+
 // Lifecycle of a single decision (turn). A decision starts "pending" human
 // approval; a later carrier reply that arrives first "supersedes" it.
 export const negotiationRoundStatus = pgEnum("negotiation_round_status", [
@@ -97,6 +145,13 @@ export const carrierOutreach = pgTable("carrier_outreach", {
   carrierId: uuid("carrier_id")
     .notNull()
     .references(() => carriers.id, { onDelete: "cascade" }),
+  experimentalRunId: uuid("experimental_run_id").references(
+    () => experimentalRuns.id,
+    { onDelete: "cascade" },
+  ),
+  condition: experimentalCondition("condition")
+    .notNull()
+    .default("full_memory"),
   // Unique token embedded in the reply-to address to correlate inbound replies.
   replyToken: text("reply_token").notNull().unique(),
   resendEmailId: text("resend_email_id"),
@@ -152,6 +207,9 @@ export const negotiationRounds = pgTable("negotiation_rounds", {
   outreachId: uuid("outreach_id")
     .notNull()
     .references(() => carrierOutreach.id, { onDelete: "cascade" }),
+  condition: experimentalCondition("condition")
+    .notNull()
+    .default("full_memory"),
   // 1 for the carrier's first quote, incremented each subsequent reply.
   round: integer("round").notNull(),
   // The carrier's all-in quote this turn responds to.
@@ -217,6 +275,8 @@ export type Carrier = typeof carriers.$inferSelect;
 export type NewCarrier = typeof carriers.$inferInsert;
 export type CarrierOutreach = typeof carrierOutreach.$inferSelect;
 export type NewCarrierOutreach = typeof carrierOutreach.$inferInsert;
+export type ExperimentalRun = typeof experimentalRuns.$inferSelect;
+export type NewExperimentalRun = typeof experimentalRuns.$inferInsert;
 export type OutreachMessage = typeof outreachMessages.$inferSelect;
 export type NewOutreachMessage = typeof outreachMessages.$inferInsert;
 export type NegotiationRound = typeof negotiationRounds.$inferSelect;

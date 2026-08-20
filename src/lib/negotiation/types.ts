@@ -2,6 +2,21 @@
 // imports) so both the Drizzle schema (for jsonb column typing) and the
 // solver/agents/workflow can depend on it without creating an import cycle.
 
+import type { NegotiationConfig } from "./config";
+
+export const EXPERIMENTAL_CONDITIONS = [
+  "incumbent_baseline",
+  "bayesian_no_memory",
+  "full_memory",
+] as const;
+
+export type ExperimentalCondition =
+  (typeof EXPERIMENTAL_CONDITIONS)[number];
+export type BayesianCondition = Exclude<
+  ExperimentalCondition,
+  "incumbent_baseline"
+>;
+
 // The small set of behavioural/commercial types the agent spreads belief across.
 export type CarrierType = "flexible" | "marketAligned" | "capacityConstrained";
 
@@ -78,6 +93,41 @@ export type CommercialContext = {
   targetRate: number; // the rate we'd like to land
   maxRate: number; // maximum authorised carrier rate (hard ceiling)
   deadline: string; // ISO date — reuses shipment.pickupDate
+};
+
+export type StructuredCarrierHistory = {
+  lane: string;
+  openingRate: number | null;
+  acceptedRate: number | null;
+  concessionPct: number | null;
+  rounds: number;
+  marketEvidenceUsed: boolean;
+  pickupOnTime: boolean | null;
+};
+
+// One immutable input bundle per matched shipment case. It is captured before
+// either Bayesian run starts, so running one condition cannot change the inputs
+// later consumed by the other.
+export type MatchedCaseSnapshot = {
+  version: 1;
+  capturedAt: string;
+  shipment: {
+    origin: string;
+    destination: string;
+    weightKg: number;
+    pickupDate: string;
+    requiredMaxTransitDays: number | null;
+  };
+  market: MarketEstimate;
+  commercial: CommercialContext;
+  negotiationConfig: NegotiationConfig;
+  solverId: string;
+  carriers: Array<{
+    carrierId: string;
+    semanticProfile: string;
+    structuredHistory: StructuredCarrierHistory[];
+    selectionRationale: { benefit: string; downside: string } | null;
+  }>;
 };
 
 // Carrier-specific game parameters G(i,t) = C(M(i,t), X(t), Z(t)). The game agent

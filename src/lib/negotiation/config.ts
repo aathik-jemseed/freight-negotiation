@@ -4,6 +4,20 @@
 // solver reproduce the spec's worked example (Birmingham -> Manchester); adjusting
 // them is the knob for dissertation sensitivity analysis.
 
+export type NegotiationConfig = {
+  shipperMarginPct: number;
+  ceilingBufferPct: number;
+  minMarginPct: number;
+  rateRounding: number;
+  lambdaCancel: number;
+  lambdaDelay: number;
+  roundCost: number;
+  maxRounds: number;
+  candidateCount: number;
+  deadlineUrgencyDays: number;
+  deadlineUrgencyMultiplier: number;
+};
+
 export const NEGOTIATION_CONFIG = {
   // --- Commercial-limit derivation (auto-derive from the market estimate) -------
   // Customer revenue R(t) = marketMid * (1 + shipperMarginPct).
@@ -36,6 +50,4 @@ export const NEGOTIATION_CONFIG = {
   // close) by `deadlineUrgencyMultiplier`.
   deadlineUrgencyDays: 1,
   deadlineUrgencyMultiplier: 4,
-} as const;
-
-export type NegotiationConfig = typeof NEGOTIATION_CONFIG;
+} as const satisfies NegotiationConfig;

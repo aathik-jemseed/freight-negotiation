@@ -2,9 +2,9 @@ import { and, desc, eq } from "drizzle-orm";
 
 import { db } from "@/db";
 import {
-  carrierNegotiationOutcomes,
   carrierOutreach,
   carriers,
+  experimentalRuns,
   negotiationRounds,
   shipments,
 } from "@/db/schema";
@@ -13,7 +13,8 @@ import { getSettings } from "@/lib/settings";
 import { renderNegotiationEmail } from "@/lib/email/negotiation-reply";
 import { getCompetingQuotes } from "@/lib/negotiation/market";
 import { manualMarketEstimateFromShipment } from "@/lib/negotiation/market-estimate";
-import { NEGOTIATION_CONFIG } from "@/lib/negotiation/config";
+import { loadStructuredCarrierHistory } from "@/lib/experiments";
+import { prepareBayesianCondition } from "@/lib/negotiation/experiment";
 import type {
   CurrentRoundEvidence,
   EuTableRow,
@@ -49,7 +50,17 @@ export async function runNegotiationTurn(
     .from(shipments)
     .where(eq(shipments.id, outreach.shipmentId))
     .limit(1);
-  if (!shipment || shipment.status !== "negotiating") return null;
+  if (!shipment) return null;
+
+  if (outreach.condition === "incumbent_baseline") return null;
+  if (outreach.experimentalRunId) {
+    const [experimentalRun] = await db
+      .select({ status: experimentalRuns.status })
+      .from(experimentalRuns)
+      .where(eq(experimentalRuns.id, outreach.experimentalRunId))
+      .limit(1);
+    if (experimentalRun?.status !== "in_progress") return null;
+  }
 
   const [carrier] = await db
     .select()
@@ -60,7 +71,12 @@ export async function runNegotiationTurn(
 
   const carrierQuote = Number(outreach.quotedAmount);
   if (!Number.isFinite(carrierQuote)) return null;
-  const marketSnapshot = manualMarketEstimateFromShipment(shipment);
+  const frozenCarrier = shipment.matchedCaseSnapshot?.carriers.find(
+    (entry) => entry.carrierId === carrier.id,
+  );
+  const marketSnapshot =
+    shipment.matchedCaseSnapshot?.market ??
+    manualMarketEstimateFromShipment(shipment);
 
   const [previousRound] = await db
     .select({
@@ -85,13 +101,36 @@ export async function runNegotiationTurn(
       transitDays: outreach.transitDays,
     });
 
-  const [{ workingMemory }, settings, competingQuotes, history] =
-    await Promise.all([
-      getCarrierMemory(carrier.id).catch(() => ({ workingMemory: "" })),
-      getSettings(),
-      getCompetingQuotes(shipment.id, carrier.id),
-      loadOutcomeHistory(carrier.id),
-    ]);
+  const [frozenOrLiveMemory, settings, competingQuotes] = await Promise.all([
+    outreach.condition === "full_memory"
+      ? frozenCarrier
+        ? Promise.resolve({
+            semanticProfile: frozenCarrier.semanticProfile,
+            structuredHistory: frozenCarrier.structuredHistory,
+          })
+        : Promise.all([
+            getCarrierMemory(carrier.id).catch(() => ({ workingMemory: "" })),
+            loadStructuredCarrierHistory(carrier.id),
+          ]).then(([memory, history]) => ({
+            semanticProfile: memory.workingMemory ?? "",
+            structuredHistory: history,
+          }))
+      : Promise.resolve({ semanticProfile: "", structuredHistory: [] }),
+    getSettings(),
+    getCompetingQuotes(
+      {
+        experimentalRunId: outreach.experimentalRunId,
+        shipmentId: shipment.id,
+      },
+      carrier.id,
+    ),
+  ]);
+  const policy = prepareBayesianCondition(
+    outreach.condition,
+    frozenOrLiveMemory,
+    shipment.matchedCaseSnapshot?.negotiationConfig,
+  );
+  const frozenShipment = shipment.matchedCaseSnapshot?.shipment;
 
   const run = await mastra.getWorkflow("negotiationWorkflow").createRun();
   const result = await run.start({
@@ -102,14 +141,17 @@ export async function runNegotiationTurn(
         contactName: carrier.contactName,
       },
       shipment: {
-        origin: shipment.origin,
-        destination: shipment.destination,
-        weightKg: shipment.weightKg,
-        pickupDate: shipment.pickupDate,
-        requiredMaxTransitDays: shipment.requiredMaxTransitDays,
+        origin: frozenShipment?.origin ?? shipment.origin,
+        destination: frozenShipment?.destination ?? shipment.destination,
+        weightKg: frozenShipment?.weightKg ?? shipment.weightKg,
+        pickupDate: frozenShipment?.pickupDate ?? shipment.pickupDate,
+        requiredMaxTransitDays:
+          frozenShipment?.requiredMaxTransitDays ??
+          shipment.requiredMaxTransitDays,
       },
-      profile: workingMemory ?? "",
-      history,
+      condition: policy.condition,
+      profile: policy.profile,
+      history: policy.history,
       competingQuotes,
       carrierQuote,
       currentRoundEvidence: {
@@ -121,6 +163,11 @@ export async function runNegotiationTurn(
       writingStyle: settings.writingStyle,
       signOffName: settings.signOffName,
       hasAlternative: competingQuotes.length > 0,
+      memoryConfidenceOverride: policy.memoryConfidenceOverride,
+      negotiationConfig: policy.negotiationConfig,
+      ...(shipment.matchedCaseSnapshot
+        ? { commercialSnapshot: shipment.matchedCaseSnapshot.commercial }
+        : {}),
       ...(marketSnapshot ? { marketSnapshot } : {}),
     },
   });
@@ -167,6 +214,7 @@ export async function runNegotiationTurn(
     .insert(negotiationRounds)
     .values({
       outreachId,
+      condition: outreach.condition,
       round,
       carrierQuote: String(carrierQuote),
       marketEstimate: marketEstimate ?? null,
@@ -212,24 +260,4 @@ function numberOrNull(value: string | null): number | null {
   if (value == null) return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
-}
-
-// The structured numeric history that conditions the game for THIS carrier.
-async function loadOutcomeHistory(carrierId: string) {
-  const rows = await db
-    .select()
-    .from(carrierNegotiationOutcomes)
-    .where(eq(carrierNegotiationOutcomes.carrierId, carrierId))
-    .orderBy(desc(carrierNegotiationOutcomes.createdAt))
-    .limit(NEGOTIATION_CONFIG.maxRounds * 4);
-
-  return rows.map((r) => ({
-    lane: r.lane,
-    openingRate: r.openingRate != null ? Number(r.openingRate) : null,
-    acceptedRate: r.acceptedRate != null ? Number(r.acceptedRate) : null,
-    concessionPct: r.concessionPct != null ? Number(r.concessionPct) : null,
-    rounds: r.rounds,
-    marketEvidenceUsed: r.marketEvidenceUsed,
-    pickupOnTime: r.pickupOnTime,
-  }));
 }

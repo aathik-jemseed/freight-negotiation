@@ -10,6 +10,7 @@ import { getCarrierMemory, setCarrierMemory } from "@/lib/carrier-memory";
 import { mergeReplySummary } from "@/lib/reply-summary";
 import { runNegotiationTurn } from "@/lib/negotiation/run";
 import type { CurrentRoundEvidence } from "@/lib/negotiation/types";
+import { mayUpdatePersistentCarrierMemory } from "@/lib/negotiation/experiment";
 
 type Reply = z.infer<typeof replySchema>;
 
@@ -131,7 +132,13 @@ export async function POST(req: Request) {
 
   // Update cross-shipment working memory only after game construction has consumed
   // the reply as current-round evidence.
-  await updateCarrierMemoryFromReply(outreach.carrierId, outreach.shipmentId, reply);
+  if (mayUpdatePersistentCarrierMemory(outreach.condition)) {
+    await updateCarrierMemoryFromReply(
+      outreach.carrierId,
+      outreach.shipmentId,
+      reply,
+    );
+  }
 
   revalidatePath(`/shipments/${outreach.shipmentId}`);
   revalidatePath(`/carriers/${outreach.carrierId}`);

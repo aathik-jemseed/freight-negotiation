@@ -45,6 +45,20 @@ const commercialSchema = z.object({
   deadline: z.string(),
 });
 
+const negotiationConfigSchema = z.object({
+  shipperMarginPct: z.number(),
+  ceilingBufferPct: z.number(),
+  minMarginPct: z.number(),
+  rateRounding: z.number().positive(),
+  lambdaCancel: z.number().nonnegative(),
+  lambdaDelay: z.number().nonnegative(),
+  roundCost: z.number().nonnegative(),
+  maxRounds: z.number().int().positive(),
+  candidateCount: z.number().int().positive(),
+  deadlineUrgencyDays: z.number().nonnegative(),
+  deadlineUrgencyMultiplier: z.number().positive(),
+});
+
 const probabilitySchema = z.number().min(0).max(1);
 
 const beliefSchema = z.object({
@@ -184,6 +198,7 @@ const contextSchema = z.object({
     pickupDate: z.string(),
     requiredMaxTransitDays: z.number().int().positive().nullable(),
   }),
+  condition: z.enum(["bayesian_no_memory", "full_memory"]),
   profile: z.string(),
   history: z.array(historyItemSchema),
   competingQuotes: z.array(competingQuoteSchema),
@@ -194,7 +209,10 @@ const contextSchema = z.object({
   writingStyle: z.string(),
   signOffName: z.string(),
   hasAlternative: z.boolean(),
+  memoryConfidenceOverride: probabilitySchema.nullable(),
+  negotiationConfig: negotiationConfigSchema,
   marketSnapshot: marketSchema.optional(),
+  commercialSnapshot: commercialSchema.optional(),
   // --- computed ---
   marketEstimate: marketSchema.optional(),
   commercial: commercialSchema.optional(),
@@ -216,19 +234,32 @@ const constructGame = createStep({
   inputSchema: contextSchema,
   outputSchema: contextSchema,
   execute: async ({ inputData, mastra }) => {
-    const ctx = inputData as Context;
+    const input = inputData as Context;
+    const ctx: Context =
+      input.condition === "bayesian_no_memory"
+        ? {
+            ...input,
+            profile: "",
+            history: [],
+            memoryConfidenceOverride: 0,
+          }
+        : input;
     const marketEstimate = resolveMarketEstimate(
       ctx.shipment,
       ctx.marketSnapshot,
     );
-    const commercial = deriveCommercialContext(
-      marketEstimate,
-      ctx.shipment.pickupDate,
-    );
+    const commercial =
+      ctx.commercialSnapshot ??
+      deriveCommercialContext(
+        marketEstimate,
+        ctx.shipment.pickupDate,
+        ctx.negotiationConfig,
+      );
     const candidateRates = buildCandidateRates(
       ctx.carrierQuote,
       commercial.targetRate,
       commercial.maxRate,
+      ctx.negotiationConfig,
     );
 
     const raw = await mastra
@@ -265,12 +296,17 @@ const constructGame = createStep({
     // round 1 so earlier same-shipment replies cannot leak into cross-shipment
     // memory and alter the nominal initial belief on later rounds.
     const previousAudit = ctx.previousBayesianAudit;
-    const carrierPrior = previousAudit?.carrierPrior ?? raw.carrierPrior;
     const marketPrior =
       previousAudit?.marketPrior ??
       deriveMarketPrior(ctx.currentRoundEvidence.currentQuote, marketEstimate);
+    const carrierPrior =
+      ctx.condition === "bayesian_no_memory"
+        ? marketPrior
+        : (previousAudit?.carrierPrior ?? raw.carrierPrior);
     const memoryConfidenceWeight =
-      previousAudit?.memoryConfidenceWeight ?? raw.memoryConfidence;
+      ctx.memoryConfidenceOverride ??
+      previousAudit?.memoryConfidenceWeight ??
+      raw.memoryConfidence;
     const { audit, marginalizedAcceptanceProbabilities } =
       constructBayesianAudit({
         evidence: ctx.currentRoundEvidence,
@@ -294,6 +330,7 @@ const constructGame = createStep({
         maxRate: commercial.maxRate,
         currency: marketEstimate.currency,
         competingQuotes: ctx.competingQuotes,
+        config: ctx.negotiationConfig,
       }),
       acceptanceProbabilities: marginalizedAcceptanceProbabilities,
       bayesian: audit,
@@ -327,6 +364,7 @@ const decide = createStep({
       hasAlternative: ctx.hasAlternative,
       carrierTransitDays: ctx.currentRoundEvidence.transitDays,
       requiredMaxTransitDays: ctx.shipment.requiredMaxTransitDays,
+      config: ctx.negotiationConfig,
     });
     return { ...ctx, decision, euTable };
   },

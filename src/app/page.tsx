@@ -1,9 +1,11 @@
 import { desc } from "drizzle-orm";
+import { DownloadIcon } from "lucide-react";
 
 import { db } from "@/db";
 import { shipments } from "@/db/schema";
 import { RequestShipmentDialog } from "@/components/shipments/request-shipment-dialog";
 import { ShipmentsTable } from "@/components/shipments/shipments-table";
+import { Button } from "@/components/ui/button";
 
 export default async function Home() {
   const allShipments = await db
@@ -20,7 +22,15 @@ export default async function Home() {
             Create and track your shipment requests.
           </p>
         </div>
-        <RequestShipmentDialog />
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button asChild variant="outline">
+            <a href="/api/experiments/export">
+              <DownloadIcon />
+              Export CSV
+            </a>
+          </Button>
+          <RequestShipmentDialog />
+        </div>
       </div>
       <ShipmentsTable shipments={allShipments} />
     </div>

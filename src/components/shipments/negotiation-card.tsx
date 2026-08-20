@@ -22,9 +22,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { NegotiationRound } from "@/db/schema";
+import { EXPERIMENTAL_CONDITION_LABELS } from "@/lib/negotiation/experiment";
 import type {
   BayesianAudit,
   EuTableRow,
+  ExperimentalCondition,
   GameParams,
   MarketEstimate,
   NegotiationDecision,
@@ -37,6 +39,7 @@ import {
 
 export type NegotiationCardData = {
   id: string;
+  condition: ExperimentalCondition;
   round: number;
   status: NegotiationRound["status"];
   carrierQuote: string | null;
@@ -113,6 +116,9 @@ export function NegotiationCard({ round }: { round: NegotiationCardData }) {
     <div className="rounded-md border bg-card p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-semibold">Negotiation</span>
+        <Badge variant="secondary">
+          {EXPERIMENTAL_CONDITION_LABELS[round.condition]}
+        </Badge>
         <Badge variant="outline">Round {round.round}</Badge>
         <Badge variant={statusBadge[round.status]}>{round.status}</Badge>
         <span className="ml-auto text-xs text-muted-foreground">
@@ -161,7 +167,7 @@ export function NegotiationCard({ round }: { round: NegotiationCardData }) {
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent className="pt-1">
-            <div className="rounded-md border-l-2 border-border bg-muted/40 p-3">
+            <div className="rounded-md border bg-muted/40 p-3">
               {round.draftSubject ? (
                 <p className="text-xs font-medium">{round.draftSubject}</p>
               ) : null}

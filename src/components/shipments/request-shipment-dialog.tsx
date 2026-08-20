@@ -58,7 +58,10 @@ export function ShipmentFormDialog({
   const [open, setOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
   const isEdit = Boolean(shipment);
-  const caseLocked = Boolean(shipment && shipment.status !== "requested");
+  const caseLocked = Boolean(
+    shipment &&
+      (shipment.inputsFrozenAt || shipment.status !== "requested"),
+  );
 
   const form = useForm({
     resolver: zodResolver(shipmentSchema),

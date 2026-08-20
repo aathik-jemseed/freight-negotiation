@@ -6,9 +6,11 @@
 // Round 2: carrier replies £1,300 -> must accept (EU £300 > counters and reject).
 
 import {
+  buildCandidateRates,
   calculateDisagreementValue,
   selectAction,
 } from "../src/lib/negotiation/solver";
+import { prepareBayesianCondition } from "../src/lib/negotiation/experiment";
 import {
   constructBayesianAudit,
   deriveMarketPrior,
@@ -371,6 +373,82 @@ const fallbackB = estimateDemoMarketRate(shipmentLane);
 check("fallback provenance", fallbackA.evidenceType, "demo_heuristic");
 check("fallback is not portal evidence", fallbackA.observedAt, null);
 check("fallback is deterministic", fallbackA.mid, fallbackB.mid, 0);
+
+// ---- Chapter 3 condition isolation ----------------------------------------
+console.log("\nExperimental condition isolation:");
+const frozenMemory = {
+  semanticProfile: "## Negotiation Style\nConcedes consistently.",
+  structuredHistory: [
+    {
+      lane: "Birmingham → Manchester",
+      openingRate: 1420,
+      acceptedRate: 1300,
+      concessionPct: 120 / 1420,
+      rounds: 2,
+      marketEvidenceUsed: true,
+      pickupOnTime: true,
+    },
+  ],
+};
+const noMemoryPolicy = prepareBayesianCondition(
+  "bayesian_no_memory",
+  frozenMemory,
+);
+const fullMemoryPolicy = prepareBayesianCondition("full_memory", frozenMemory);
+check(
+  "Bayesian arms use the same solver",
+  noMemoryPolicy.solverId,
+  fullMemoryPolicy.solverId,
+  0,
+);
+check(
+  "Bayesian arms use the same complete configuration",
+  JSON.stringify(noMemoryPolicy.negotiationConfig),
+  JSON.stringify(fullMemoryPolicy.negotiationConfig),
+  0,
+);
+check(
+  "Bayesian arms generate identical candidates from identical evidence",
+  JSON.stringify(
+    buildCandidateRates(1420, 1230, 1350, noMemoryPolicy.negotiationConfig),
+  ),
+  JSON.stringify(
+    buildCandidateRates(1420, 1230, 1350, fullMemoryPolicy.negotiationConfig),
+  ),
+  0,
+);
+check("no-memory semantic profile is absent", noMemoryPolicy.profile, "", 0);
+check("no-memory structured history is absent", noMemoryPolicy.history.length, 0, 0);
+check(
+  "no-memory confidence is forced to zero",
+  noMemoryPolicy.memoryConfidenceOverride,
+  0,
+  0,
+);
+check(
+  "no-memory persistent write-back is disabled",
+  noMemoryPolicy.mayWritePersistentMemory,
+  false,
+  0,
+);
+check(
+  "full-memory semantic profile is frozen",
+  fullMemoryPolicy.profile,
+  frozenMemory.semanticProfile,
+  0,
+);
+check(
+  "full-memory structured history is frozen",
+  fullMemoryPolicy.history === frozenMemory.structuredHistory,
+  true,
+  0,
+);
+check(
+  "full-memory persistent write-back remains enabled",
+  fullMemoryPolicy.mayWritePersistentMemory,
+  true,
+  0,
+);
 
 console.log(`\n${failures === 0 ? "ALL PASS" : `${failures} FAILURE(S)`}`);
 process.exit(failures === 0 ? 0 : 1);

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { asc, desc, eq } from "drizzle-orm";
-import { ArrowLeftIcon } from "lucide-react";
+import { ArrowLeftIcon, DownloadIcon } from "lucide-react";
 
 import { db } from "@/db";
 import {
@@ -11,7 +11,10 @@ import {
   outreachMessages,
   shipments,
 } from "@/db/schema";
-import type { CarrierOutreach } from "@/db/schema";
+import type {
+  CarrierOutreach,
+  ExperimentalRun,
+} from "@/db/schema";
 import {
   NegotiationCard,
   type NegotiationCardData,
@@ -28,6 +31,12 @@ import { ContactCarriersButton } from "@/components/shipments/contact-carriers-b
 import { CarrierEmailThread } from "@/components/shipments/carrier-email-thread";
 import { ShipmentFormDialog } from "@/components/shipments/request-shipment-dialog";
 import { formatDate } from "@/lib/format";
+import { ensureExperimentalRuns } from "@/lib/experiments";
+import { EXPERIMENTAL_CONDITION_LABELS } from "@/lib/negotiation/experiment";
+import type {
+  BayesianCondition,
+  ExperimentalCondition,
+} from "@/lib/negotiation/types";
 import {
   estimateDemoMarketRate,
   manualMarketEstimateFromShipment,
@@ -53,6 +62,15 @@ const intentVariant: Record<
   decline: "destructive",
   question: "secondary",
   other: "outline",
+};
+
+const runStatusVariant: Record<
+  ExperimentalRun["status"],
+  "default" | "secondary" | "outline"
+> = {
+  not_started: "outline",
+  in_progress: "secondary",
+  completed: "default",
 };
 
 function Field({ label, value }: { label: string; value: React.ReactNode }) {
@@ -87,6 +105,8 @@ export default async function ShipmentDetailPage({
 
   if (!shipment) notFound();
 
+  const runs = await ensureExperimentalRuns(shipment);
+
   const marketEvidence =
     manualMarketEstimateFromShipment(shipment) ??
     estimateDemoMarketRate(shipment);
@@ -96,6 +116,8 @@ export default async function ShipmentDetailPage({
   const outreach = await db
     .select({
       id: carrierOutreach.id,
+      condition: carrierOutreach.condition,
+      experimentalRunId: carrierOutreach.experimentalRunId,
       status: carrierOutreach.status,
       intent: carrierOutreach.intent,
       quotedAmount: carrierOutreach.quotedAmount,
@@ -105,6 +127,7 @@ export default async function ShipmentDetailPage({
       selectionRationale: carrierOutreach.selectionRationale,
       repliedAt: carrierOutreach.repliedAt,
       createdAt: carrierOutreach.createdAt,
+      negotiationOutcome: carrierOutreach.negotiationOutcome,
       carrierName: carriers.name,
       carrierEmail: carriers.email,
     })
@@ -142,6 +165,7 @@ export default async function ShipmentDetailPage({
   const negotiationRows = await db
     .select({
       id: negotiationRounds.id,
+      condition: negotiationRounds.condition,
       outreachId: negotiationRounds.outreachId,
       round: negotiationRounds.round,
       status: negotiationRounds.status,
@@ -176,19 +200,22 @@ export default async function ShipmentDetailPage({
       </Button>
 
       <Card>
-        <CardHeader className="flex flex-row items-start justify-between gap-3">
+        <CardHeader className="flex flex-col items-start justify-between gap-3 sm:flex-row">
           <CardTitle className="flex items-center gap-3">
             {shipment.origin} → {shipment.destination}
             <Badge variant="outline">{shipment.status}</Badge>
           </CardTitle>
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:justify-end">
+            <Button asChild variant="outline">
+              <a href={`/api/experiments/export?shipmentId=${shipment.id}`}>
+                <DownloadIcon />
+                Export CSV
+              </a>
+            </Button>
             <ShipmentFormDialog
               shipment={shipment}
               trigger={<Button variant="outline">Edit</Button>}
             />
-            {shipment.status === "requested" ? (
-              <ContactCarriersButton shipmentId={shipment.id} />
-            ) : null}
           </div>
         </CardHeader>
         <CardContent>
@@ -215,12 +242,12 @@ export default async function ShipmentDetailPage({
       </Card>
 
       <Card>
-        <CardHeader className="flex flex-row items-start justify-between gap-3">
+        <CardHeader className="flex flex-col items-start justify-between gap-3 sm:flex-row">
           <div className="space-y-1">
             <CardTitle className="text-base">Matched evaluation evidence</CardTitle>
             <p className="text-sm text-muted-foreground">
-              This shipment is one evaluation case. Its market snapshot is reused
-              for every negotiation round.
+              This shipment is one matched case. Its manual market evidence and
+              commercial configuration are reused by both Bayesian conditions.
             </p>
           </div>
           <Badge variant={hasManualMarketEvidence ? "secondary" : "outline"}>
@@ -270,20 +297,60 @@ export default async function ShipmentDetailPage({
               lane-and-weight heuristic for demonstration only.
             </p>
           ) : null}
+          {shipment.inputsFrozenAt ? (
+            <p className="mt-4 text-sm text-muted-foreground">
+              Inputs frozen {formatDate(shipment.inputsFrozenAt)} before the first
+              Bayesian run. Later carrier-memory changes do not alter this case.
+            </p>
+          ) : null}
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Carrier outreach</CardTitle>
+          <CardTitle className="text-base">Experimental conditions</CardTitle>
+          <p className="max-w-3xl text-sm text-muted-foreground">
+            The company result is entered manually. The two Bayesian runs use the
+            same frozen shipment, carriers, market snapshot, limits, candidate-rate
+            generator, utility weights, and deterministic solver.
+          </p>
+        </CardHeader>
+        <CardContent>
+          <div className="divide-y rounded-lg border">
+            {runs
+              .sort(
+                (a, b) =>
+                  conditionOrder(a.condition) - conditionOrder(b.condition),
+              )
+              .map((run) => (
+                <ExperimentalRunRow
+                  key={run.id}
+                  run={run}
+                  shipmentId={shipment.id}
+                  currency={marketEvidence.currency}
+                  incumbentRate={
+                    shipment.incumbentCompanyFinalRate
+                      ? Number(shipment.incumbentCompanyFinalRate)
+                      : null
+                  }
+                  hasManualMarketEvidence={hasManualMarketEvidence}
+                />
+              ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Bayesian run outreach</CardTitle>
         </CardHeader>
         <CardContent>
           {outreach.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               No carriers contacted yet.
-              {shipment.status === "requested"
-                ? " Use “Contact carriers” to request rates."
-                : ""}
+              {hasManualMarketEvidence
+                ? " Start either Bayesian condition above."
+                : " Add manual market evidence before starting a run."}
             </p>
           ) : (
             <ul className="divide-y">
@@ -302,6 +369,9 @@ export default async function ShipmentDetailPage({
                         </span>
                         <Badge variant={outreachStatusVariant[row.status]}>
                           {row.status}
+                        </Badge>
+                        <Badge variant="outline">
+                          {EXPERIMENTAL_CONDITION_LABELS[row.condition]}
                         </Badge>
                         {row.intent ? (
                           <Badge variant={intentVariant[row.intent]}>
@@ -331,6 +401,11 @@ export default async function ShipmentDetailPage({
                       {row.replyNotes ? (
                         <p className="text-sm text-muted-foreground">
                           {row.replyNotes}
+                        </p>
+                      ) : null}
+                      {row.negotiationOutcome ? (
+                        <p className="text-xs text-muted-foreground">
+                          Result: {row.negotiationOutcome}
                         </p>
                       ) : null}
                     </div>
@@ -370,6 +445,105 @@ export default async function ShipmentDetailPage({
       </Card>
     </div>
   );
+}
+
+function ExperimentalRunRow({
+  run,
+  shipmentId,
+  currency,
+  incumbentRate,
+  hasManualMarketEvidence,
+}: {
+  run: ExperimentalRun;
+  shipmentId: string;
+  currency: string;
+  incumbentRate: number | null;
+  hasManualMarketEvidence: boolean;
+}) {
+  const isBayesian = run.condition !== "incumbent_baseline";
+  const finalRate = run.finalRate == null ? null : Number(run.finalRate);
+  const saving =
+    isBayesian && incumbentRate != null && finalRate != null
+      ? incumbentRate - finalRate
+      : null;
+
+  return (
+    <section className="grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-semibold">
+            {EXPERIMENTAL_CONDITION_LABELS[run.condition]}
+          </h3>
+          <Badge variant={runStatusVariant[run.status]}>
+            {run.status.replace("_", " ")}
+          </Badge>
+          {run.resultOutcome ? (
+            <Badge variant="outline">{run.resultOutcome}</Badge>
+          ) : null}
+        </div>
+        <p className="max-w-3xl text-xs text-muted-foreground">
+          {conditionDescription(run.condition)}
+        </p>
+        {run.condition === "incumbent_baseline" && run.notes ? (
+          <p className="whitespace-pre-wrap text-xs text-muted-foreground">
+            {run.notes}
+          </p>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-3 sm:justify-end">
+        {finalRate != null ? (
+          <div className="text-left sm:text-right">
+            <p className="text-sm font-semibold">
+              {formatMoney(finalRate, currency)}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {saving == null
+                ? isBayesian
+                  ? "Final negotiated result"
+                  : "Final company result"
+                : `${saving >= 0 ? "Saving" : "Increase"} ${formatMoney(Math.abs(saving), currency)} vs incumbent`}
+              {run.rounds != null
+                ? ` · ${run.rounds} round${run.rounds === 1 ? "" : "s"}`
+                : ""}
+            </p>
+          </div>
+        ) : (
+          <span className="text-xs text-muted-foreground">No result recorded</span>
+        )}
+        {isBayesian && run.status === "not_started" ? (
+          hasManualMarketEvidence ? (
+            <ContactCarriersButton
+              shipmentId={shipmentId}
+              condition={run.condition as BayesianCondition}
+            />
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              Manual market snapshot required
+            </span>
+          )
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function conditionDescription(condition: ExperimentalCondition): string {
+  switch (condition) {
+    case "incumbent_baseline":
+      return "Actual company outcome entered manually; no company rule engine is simulated.";
+    case "bayesian_no_memory":
+      return "Current shipment, market, and round evidence only. Cross-shipment memory is withheld and memory confidence is fixed at 0%.";
+    case "full_memory":
+      return "Uses the carrier profile and structured history frozen when this matched case began.";
+  }
+}
+
+function conditionOrder(condition: ExperimentalCondition): number {
+  return [
+    "incumbent_baseline",
+    "bayesian_no_memory",
+    "full_memory",
+  ].indexOf(condition);
 }
 
 function formatUtcTimestamp(value: string): string {
