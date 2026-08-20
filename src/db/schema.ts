@@ -157,7 +157,8 @@ export const negotiationRounds = pgTable("negotiation_rounds", {
   carrierQuote: numeric("carrier_quote"),
   // Market picture Z(t) used this turn.
   marketEstimate: jsonb("market_estimate").$type<MarketEstimate>(),
-  // Carrier-specific game parameters G(i,t) produced by the game agent (LLM).
+  // Carrier-specific game parameters G(i,t), including the deterministic Bayesian
+  // audit built from the game agent's bounded estimates.
   gameParams: jsonb("game_params").$type<GameParams>(),
   // The structured decision handed to the communication agent (solver output).
   decision: jsonb("decision").$type<NegotiationDecision>(),

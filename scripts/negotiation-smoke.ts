@@ -7,6 +7,10 @@
 
 import { selectAction } from "../src/lib/negotiation/solver";
 import {
+  constructBayesianAudit,
+  deriveMarketPrior,
+} from "../src/lib/negotiation/bayesian";
+import {
   estimateDemoMarketRate,
   manualMarketEstimateFromShipment,
   resolveMarketEstimate,
@@ -97,6 +101,107 @@ printEu(r2.euTable);
 check("action", r2.decision.action, "accept");
 check("accepted rate", r2.decision.proposedRate, 1300);
 check("U_S accept £1,300", r2.euTable.find((r) => r.rate === 1300)?.uS, 300);
+
+// ---- Deterministic Bayesian construction ----------------------------------
+console.log("\nBayesian marginalization feeds the solver:");
+const marketPrior = deriveMarketPrior(1300, {
+  low: 1200,
+  mid: 1300,
+  high: 1400,
+});
+check("mid-market quote gives market-aligned prior", marketPrior.marketAligned, 0.6, 1e-12);
+
+const { audit, marginalizedAcceptanceProbabilities } =
+  constructBayesianAudit({
+    evidence: {
+      intent: "quote",
+      currentQuote: 1300,
+      previousQuote: 1400,
+      concessionFromPreviousQuote: 100,
+      concessionPctFromPreviousQuote: 1 / 14,
+      notes: "rate valid today",
+      transitDays: 2,
+      responseLatencyMinutes: 45,
+    },
+    carrierPrior: {
+      flexible: 0.6,
+      marketAligned: 0.3,
+      capacityConstrained: 0.1,
+    },
+    marketPrior,
+    memoryConfidenceWeight: 0.75,
+    // Later rounds must update the previous round's posterior, not re-pool.
+    previousPosterior: {
+      flexible: 0.8,
+      marketAligned: 0.1,
+      capacityConstrained: 0.1,
+    },
+    observationLikelihoods: {
+      flexible: 1,
+      marketAligned: 1,
+      capacityConstrained: 1,
+    },
+    typeConditionedAcceptanceProbabilities: {
+      "1200": {
+        flexible: 0.9,
+        marketAligned: 0.2,
+        capacityConstrained: 0.1,
+      },
+    },
+  });
+const weightedAcceptance = 0.8 * 0.9 + 0.1 * 0.2 + 0.1 * 0.1;
+const unweightedAgentAverage = (0.9 + 0.2 + 0.1) / 3;
+check(
+  "previous posterior is the current-round prior",
+  audit.currentPosterior.flexible,
+  0.8,
+  1e-12,
+);
+check(
+  "type-conditioned probabilities are posterior-weighted",
+  marginalizedAcceptanceProbabilities["1200"],
+  weightedAcceptance,
+  1e-12,
+);
+check(
+  "marginal differs from unweighted agent average",
+  marginalizedAcceptanceProbabilities["1200"] === unweightedAgentAverage,
+  false,
+);
+
+const bayesianParams: GameParams = {
+  typeBelief: audit.currentPosterior,
+  reservationRate: { mean: 1240, sd: 40 },
+  concessionTendency: 0.05,
+  serviceRisk: 0.04,
+  memoryConfidence: audit.memoryConfidenceWeight,
+  continuationValue: 250,
+  acceptanceProbabilities: marginalizedAcceptanceProbabilities,
+  bayesian: audit,
+};
+const bayesianDecision = selectAction({
+  carrierQuote: 1420,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1200,
+  maxRate: 1350,
+  round: 2,
+  params: bayesianParams,
+  pickupDate: farPickup,
+  hasAlternative: true,
+});
+check(
+  "solver consumes marginalized probability",
+  bayesianDecision.euTable.find((row) => row.rate === 1200)?.acceptProb,
+  weightedAcceptance,
+  1e-12,
+);
+check(
+  "solver does not consume unweighted agent probability",
+  bayesianDecision.euTable.find((row) => row.rate === 1200)?.acceptProb ===
+    unweightedAgentAverage,
+  false,
+);
 
 // ---- Matched market evidence ----------------------------------------------
 console.log("\nManual market evidence:");

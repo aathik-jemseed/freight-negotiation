@@ -51,9 +51,10 @@ export function operationalRiskCost(
 }
 
 // Candidate counteroffer rates: `candidateCount` points spread between the target
-// rate and the lower of (carrier quote, ceiling), rounded. These exact rates are
-// handed to the game agent so its acceptance-probability estimates key back to
-// them. `accept` (the carrier's current quote) and `reject` are handled separately.
+// rate and the lower of (carrier quote, ceiling), rounded. The game agent estimates
+// type-conditioned acceptance at these exact rates; deterministic construction
+// marginalizes those estimates before this solver receives them. `accept` (the
+// carrier's current quote) and `reject` are handled separately.
 export function buildCandidateRates(
   carrierQuote: number,
   targetRate: number,
@@ -164,9 +165,9 @@ export function selectAction(input: SelectActionInput): {
   return { decision, euTable: rows };
 }
 
-// P(accept|q): the agent's estimate for this rate, else a principled fallback from
-// the reservation-rate distribution — the carrier accepts an offer at or above its
-// (uncertain) floor, so P(accept) = Phi((q - mean)/sd).
+// P(accept|q): the deterministic marginal over carrier types for this rate. The
+// reservation-rate fallback only supports legacy persisted games that predate the
+// Bayesian audit.
 function acceptanceProbability(rate: number, params: GameParams): number {
   const provided = params.acceptanceProbabilities?.[String(rate)];
   if (typeof provided === "number" && provided >= 0 && provided <= 1) {

@@ -1,4 +1,4 @@
-import { and, eq, count, desc } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 
 import { db } from "@/db";
 import {
@@ -15,6 +15,7 @@ import { getCompetingQuotes } from "@/lib/negotiation/market";
 import { manualMarketEstimateFromShipment } from "@/lib/negotiation/market-estimate";
 import { NEGOTIATION_CONFIG } from "@/lib/negotiation/config";
 import type {
+  CurrentRoundEvidence,
   EuTableRow,
   GameParams,
   MarketEstimate,
@@ -29,6 +30,7 @@ import { mastra } from "@/mastra";
 // the webhook; callers should treat failures as non-fatal.
 export async function runNegotiationTurn(
   outreachId: string,
+  evidence?: CurrentRoundEvidence,
 ): Promise<{ roundId: string; action: NegotiationDecision["action"] } | null> {
   const [outreach] = await db
     .select()
@@ -60,12 +62,28 @@ export async function runNegotiationTurn(
   if (!Number.isFinite(carrierQuote)) return null;
   const marketSnapshot = manualMarketEstimateFromShipment(shipment);
 
-  // Round = prior recorded turns for this outreach + 1.
-  const [{ value: priorRounds }] = await db
-    .select({ value: count() })
+  const [previousRound] = await db
+    .select({
+      round: negotiationRounds.round,
+      carrierQuote: negotiationRounds.carrierQuote,
+      gameParams: negotiationRounds.gameParams,
+    })
     .from(negotiationRounds)
-    .where(eq(negotiationRounds.outreachId, outreachId));
-  const round = priorRounds + 1;
+    .where(eq(negotiationRounds.outreachId, outreachId))
+    .orderBy(desc(negotiationRounds.round))
+    .limit(1);
+  const round = (previousRound?.round ?? 0) + 1;
+  const previousBayesianAudit = previousRound?.gameParams?.bayesian;
+  const previousQuote = numberOrNull(previousRound?.carrierQuote ?? null);
+  const currentRoundEvidence =
+    evidence ??
+    createFallbackEvidence({
+      carrierQuote,
+      previousQuote,
+      intent: outreach.intent ?? "quote",
+      notes: outreach.replyNotes,
+      transitDays: outreach.transitDays,
+    });
 
   const [{ workingMemory }, settings, competingQuotes, history] =
     await Promise.all([
@@ -93,6 +111,11 @@ export async function runNegotiationTurn(
       history,
       competingQuotes,
       carrierQuote,
+      currentRoundEvidence: {
+        ...currentRoundEvidence,
+        currentQuote: carrierQuote,
+      },
+      ...(previousBayesianAudit ? { previousBayesianAudit } : {}),
       round,
       writingStyle: settings.writingStyle,
       signOffName: settings.signOffName,
@@ -158,6 +181,36 @@ export async function runNegotiationTurn(
     .returning({ id: negotiationRounds.id });
 
   return { roundId: row.id, action: decision.action };
+}
+
+function createFallbackEvidence(args: {
+  carrierQuote: number;
+  previousQuote: number | null;
+  intent: CurrentRoundEvidence["intent"];
+  notes: string | null;
+  transitDays: number | null;
+}): CurrentRoundEvidence {
+  const concession =
+    args.previousQuote == null ? null : args.previousQuote - args.carrierQuote;
+  return {
+    intent: args.intent,
+    currentQuote: args.carrierQuote,
+    previousQuote: args.previousQuote,
+    concessionFromPreviousQuote: concession,
+    concessionPctFromPreviousQuote:
+      concession == null || !args.previousQuote
+        ? null
+        : concession / args.previousQuote,
+    notes: args.notes,
+    transitDays: args.transitDays,
+    responseLatencyMinutes: null,
+  };
+}
+
+function numberOrNull(value: string | null): number | null {
+  if (value == null) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
 }
 
 // The structured numeric history that conditions the game for THIS carrier.

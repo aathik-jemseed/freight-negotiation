@@ -23,10 +23,12 @@ import {
 } from "@/components/ui/table";
 import type { NegotiationRound } from "@/db/schema";
 import type {
+  BayesianAudit,
   EuTableRow,
   GameParams,
   MarketEstimate,
   NegotiationDecision,
+  TypeBelief,
 } from "@/lib/negotiation/types";
 import {
   approveNegotiationDecision,
@@ -243,24 +245,39 @@ function Why({
       </CollapsibleTrigger>
       <CollapsibleContent className="space-y-3 pt-2">
         {g ? (
-          <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
-            <Belief label="flexible" v={g.typeBelief.flexible} />
-            <Belief label="market-aligned" v={g.typeBelief.marketAligned} />
-            <Belief label="capacity-constrained" v={g.typeBelief.capacityConstrained} />
-            <Param
-              label="reservation"
-              value={`${money(g.reservationRate.mean, currency)} ± ${Math.round(
-                g.reservationRate.sd,
-              )}`}
-            />
-            <Param label="concession" value={pct(g.concessionTendency)} />
-            <Param label="service risk" value={pct(g.serviceRisk)} />
-            <Param label="memory conf." value={pct(g.memoryConfidence)} />
-            <Param
-              label="continuation V"
-              value={money(g.continuationValue, currency)}
-            />
-          </div>
+          <>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
+              {!g.bayesian ? (
+                <>
+                  <Belief label="flexible" v={g.typeBelief.flexible} />
+                  <Belief label="market-aligned" v={g.typeBelief.marketAligned} />
+                  <Belief
+                    label="capacity-constrained"
+                    v={g.typeBelief.capacityConstrained}
+                  />
+                </>
+              ) : null}
+              <Param
+                label="reservation"
+                value={`${money(g.reservationRate.mean, currency)} ± ${Math.round(
+                  g.reservationRate.sd,
+                )}`}
+              />
+              <Param label="concession" value={pct(g.concessionTendency)} />
+              <Param label="service risk" value={pct(g.serviceRisk)} />
+              <Param
+                label={g.bayesian ? "memory weight" : "memory conf."}
+                value={pct(g.memoryConfidence)}
+              />
+              <Param
+                label="continuation V"
+                value={money(g.continuationValue, currency)}
+              />
+            </div>
+            {g.bayesian ? (
+              <BayesianAuditView audit={g.bayesian} currency={currency} />
+            ) : null}
+          </>
         ) : null}
 
         {eu.length ? (
@@ -301,6 +318,129 @@ function Why({
   );
 }
 
+function BayesianAuditView({
+  audit,
+  currency,
+}: {
+  audit: BayesianAudit;
+  currency: string;
+}) {
+  const stages: { label: string; belief: TypeBelief }[] = [
+    { label: "Carrier prior", belief: audit.carrierPrior },
+    { label: "Market prior", belief: audit.marketPrior },
+    { label: "Pooled initial", belief: audit.pooledInitialBelief },
+    ...(audit.previousPosterior
+      ? [{ label: "Previous posterior", belief: audit.previousPosterior }]
+      : []),
+    { label: "Observation likelihood", belief: audit.observationLikelihoods },
+    { label: "Current posterior", belief: audit.currentPosterior },
+  ];
+  const evidence = audit.evidence;
+  const rates = Object.keys(audit.typeConditionedAcceptanceProbabilities).sort(
+    (a, b) => Number(a) - Number(b),
+  );
+
+  return (
+    <div className="mt-3 space-y-3 border-t pt-3">
+      <div>
+        <p className="text-xs font-medium">Current-round evidence</p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Intent {evidence.intent} · quote {money(evidence.currentQuote, currency)}
+          {evidence.previousQuote == null
+            ? ""
+            : ` · previous ${money(evidence.previousQuote, currency)}`}
+          {evidence.concessionFromPreviousQuote == null
+            ? ""
+            : ` · concession ${money(evidence.concessionFromPreviousQuote, currency)} (${pct(evidence.concessionPctFromPreviousQuote ?? 0)})`}
+          {evidence.transitDays == null
+            ? ""
+            : ` · transit ${evidence.transitDays} day${evidence.transitDays === 1 ? "" : "s"}`}
+          {evidence.responseLatencyMinutes == null
+            ? ""
+            : ` · response ${formatLatency(evidence.responseLatencyMinutes)}`}
+        </p>
+        {evidence.notes ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            Notes: {evidence.notes}
+          </p>
+        ) : null}
+      </div>
+
+      <div>
+        <p className="text-xs font-medium">Bayesian belief update</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Carrier memory weight {pct(audit.memoryConfidenceWeight)}
+        </p>
+        <Table className="mt-1 text-xs">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Stage</TableHead>
+              <TableHead className="text-right">Flexible</TableHead>
+              <TableHead className="text-right">Market</TableHead>
+              <TableHead className="text-right">Capacity</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {stages.map((stage) => (
+              <TableRow
+                key={stage.label}
+                className={
+                  stage.label === "Current posterior" ? "font-medium" : undefined
+                }
+              >
+                <TableCell>{stage.label}</TableCell>
+                <ProbabilityCells belief={stage.belief} />
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+
+      <div>
+        <p className="text-xs font-medium">Acceptance by carrier type</p>
+        <Table className="mt-1 text-xs">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Rate</TableHead>
+              <TableHead className="text-right">Flexible</TableHead>
+              <TableHead className="text-right">Market</TableHead>
+              <TableHead className="text-right">Capacity</TableHead>
+              <TableHead className="text-right">Marginalized</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rates.map((rate) => {
+              const byType =
+                audit.typeConditionedAcceptanceProbabilities[rate];
+              return (
+                <TableRow key={rate}>
+                  <TableCell>{money(Number(rate), currency)}</TableCell>
+                  <ProbabilityCells belief={byType} />
+                  <TableCell className="text-right font-medium">
+                    {pct(audit.marginalizedAcceptanceProbabilities[rate] ?? 0)}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
+    </div>
+  );
+}
+
+function ProbabilityCells({ belief }: { belief: TypeBelief }) {
+  return (
+    <>
+      <TableCell className="text-right">{pct(belief.flexible)}</TableCell>
+      <TableCell className="text-right">{pct(belief.marketAligned)}</TableCell>
+      <TableCell className="text-right">
+        {pct(belief.capacityConstrained)}
+      </TableCell>
+    </>
+  );
+}
+
 function Belief({ label, v }: { label: string; v: number }) {
   return (
     <div>
@@ -321,6 +461,11 @@ function Param({ label, value }: { label: string; value: string }) {
 
 function pct(n: number): string {
   return `${Math.round(n * 100)}%`;
+}
+
+function formatLatency(minutes: number): string {
+  if (minutes < 60) return `${Math.round(minutes)} min`;
+  return `${(minutes / 60).toFixed(1)} hr`;
 }
 
 function numOrNull(s: string | null): number | null {

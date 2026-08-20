@@ -1,5 +1,5 @@
 import { revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/db";
@@ -9,6 +9,7 @@ import { mastra } from "@/mastra";
 import { getCarrierMemory, setCarrierMemory } from "@/lib/carrier-memory";
 import { mergeReplySummary } from "@/lib/reply-summary";
 import { runNegotiationTurn } from "@/lib/negotiation/run";
+import type { CurrentRoundEvidence } from "@/lib/negotiation/types";
 
 type Reply = z.infer<typeof replySchema>;
 
@@ -73,6 +74,19 @@ export async function POST(req: Request) {
   }
 
   const reply = await processReply(body);
+  const receivedAt = new Date();
+  const summary = mergeReplySummary(outreach, reply);
+  const [lastOutbound] = await db
+    .select({ createdAt: outreachMessages.createdAt })
+    .from(outreachMessages)
+    .where(
+      and(
+        eq(outreachMessages.outreachId, outreach.id),
+        eq(outreachMessages.direction, "outbound"),
+      ),
+    )
+    .orderBy(desc(outreachMessages.createdAt))
+    .limit(1);
 
   // Append the reply to the thread — never overwrite, so multiple replies form a
   // full back-and-forth conversation.
@@ -80,6 +94,7 @@ export async function POST(req: Request) {
     outreachId: outreach.id,
     direction: "inbound",
     body,
+    createdAt: receivedAt,
   });
 
   // Merge into the denormalized summary without wiping a quote/transit already on
@@ -88,26 +103,35 @@ export async function POST(req: Request) {
     .update(carrierOutreach)
     .set({
       status: "replied",
-      repliedAt: new Date(),
-      ...mergeReplySummary(outreach, reply),
+      repliedAt: receivedAt,
+      ...summary,
     })
     .where(eq(carrierOutreach.id, outreach.id));
 
-  // Fold what we learned from this reply into the carrier's profile so future
-  // selection and negotiation benefit. Non-fatal: never let it fail the webhook.
-  await updateCarrierMemoryFromReply(outreach.carrierId, outreach.shipmentId, reply);
-
   // If the carrier quoted a rate, run a negotiation turn: the agent decides the
-  // next move and drafts an accept/counter for human approval. The profile update
-  // above runs first so the game is constructed from the freshest memory.
-  // Non-fatal — a failure here must not fail the webhook.
-  if (reply.intent === "quote") {
+  // next move and drafts an accept/counter for human approval. The current reply
+  // is passed as observation evidence before it is written to persistent carrier
+  // memory, so it cannot leak into the carrier prior. Non-fatal: a failed turn must
+  // not fail the webhook.
+  if (reply.intent === "quote" && reply.quotedAmount != null) {
+    const evidence = buildCurrentRoundEvidence({
+      reply,
+      currentQuote: numberOrNull(summary.quotedAmount),
+      previousQuote:
+        reply.quotedAmount == null ? null : numberOrNull(outreach.quotedAmount),
+      receivedAt,
+      lastOutboundAt: lastOutbound?.createdAt ?? null,
+    });
     try {
-      await runNegotiationTurn(outreach.id);
+      if (evidence) await runNegotiationTurn(outreach.id, evidence);
     } catch {
       // Negotiation just won't advance on this reply.
     }
   }
+
+  // Update cross-shipment working memory only after game construction has consumed
+  // the reply as current-round evidence.
+  await updateCarrierMemoryFromReply(outreach.carrierId, outreach.shipmentId, reply);
 
   revalidatePath(`/shipments/${outreach.shipmentId}`);
   revalidatePath(`/carriers/${outreach.carrierId}`);
@@ -185,6 +209,44 @@ async function processReply(body: string) {
     .getAgent("carrierReplyAgent")
     .generate(body, { structuredOutput: { schema: replySchema } });
   return object;
+}
+
+function buildCurrentRoundEvidence(args: {
+  reply: Reply;
+  currentQuote: number | null;
+  previousQuote: number | null;
+  receivedAt: Date;
+  lastOutboundAt: Date | null;
+}): CurrentRoundEvidence | null {
+  if (args.currentQuote == null) return null;
+  const concession =
+    args.previousQuote == null ? null : args.previousQuote - args.currentQuote;
+  const responseLatencyMinutes = args.lastOutboundAt
+    ? Math.max(
+        0,
+        (args.receivedAt.getTime() - args.lastOutboundAt.getTime()) / 60_000,
+      )
+    : null;
+
+  return {
+    intent: args.reply.intent,
+    currentQuote: args.currentQuote,
+    previousQuote: args.previousQuote,
+    concessionFromPreviousQuote: concession,
+    concessionPctFromPreviousQuote:
+      concession == null || !args.previousQuote
+        ? null
+        : concession / args.previousQuote,
+    notes: args.reply.notes,
+    transitDays: args.reply.transitDays,
+    responseLatencyMinutes,
+  };
+}
+
+function numberOrNull(value: string | null): number | null {
+  if (value == null) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
 }
 
 function stripHtml(html: string | null | undefined): string | null {

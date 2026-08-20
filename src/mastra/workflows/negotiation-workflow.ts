@@ -1,12 +1,17 @@
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
 
+import {
+  constructBayesianAudit,
+  deriveMarketPrior,
+} from "../../lib/negotiation/bayesian";
 import { deriveCommercialContext } from "../../lib/negotiation/limits";
 import { resolveMarketEstimate } from "../../lib/negotiation/market-estimate";
 import { buildCandidateRates, selectAction } from "../../lib/negotiation/solver";
 import type {
   GameParams,
   MarketEstimate,
+  TypeConditionedAcceptanceProbabilities,
 } from "../../lib/negotiation/types";
 
 // ---------------------------------------------------------------------------
@@ -36,19 +41,56 @@ const commercialSchema = z.object({
   deadline: z.string(),
 });
 
+const probabilitySchema = z.number().min(0).max(1);
+
+const beliefSchema = z.object({
+  flexible: probabilitySchema,
+  marketAligned: probabilitySchema,
+  capacityConstrained: probabilitySchema,
+});
+
+const currentRoundEvidenceSchema = z.object({
+  intent: z.enum(["quote", "decline", "question", "other"]),
+  currentQuote: z.number().positive(),
+  previousQuote: z.number().positive().nullable(),
+  concessionFromPreviousQuote: z.number().nullable(),
+  concessionPctFromPreviousQuote: z.number().nullable(),
+  notes: z.string().nullable(),
+  transitDays: z.number().int().positive().nullable(),
+  responseLatencyMinutes: z.number().nonnegative().nullable(),
+});
+
+const typeConditionedAcceptanceSchema = z.record(
+  z.string(),
+  beliefSchema,
+);
+
+const bayesianAuditSchema = z.object({
+  evidence: currentRoundEvidenceSchema,
+  carrierPrior: beliefSchema,
+  marketPrior: beliefSchema,
+  memoryConfidenceWeight: probabilitySchema,
+  pooledInitialBelief: beliefSchema,
+  previousPosterior: beliefSchema.nullable(),
+  observationLikelihoods: beliefSchema,
+  currentPosterior: beliefSchema,
+  typeConditionedAcceptanceProbabilities: typeConditionedAcceptanceSchema,
+  marginalizedAcceptanceProbabilities: z.record(
+    z.string(),
+    probabilitySchema,
+  ),
+});
+
 // Context/stored shape of the game parameters (acceptance probs keyed by rate).
 const gameParamsSchema = z.object({
-  typeBelief: z.object({
-    flexible: z.number(),
-    marketAligned: z.number(),
-    capacityConstrained: z.number(),
-  }),
-  reservationRate: z.object({ mean: z.number(), sd: z.number() }),
-  concessionTendency: z.number(),
-  serviceRisk: z.number(),
-  memoryConfidence: z.number(),
+  typeBelief: beliefSchema,
+  reservationRate: z.object({ mean: z.number(), sd: z.number().positive() }),
+  concessionTendency: probabilitySchema,
+  serviceRisk: probabilitySchema,
+  memoryConfidence: probabilitySchema,
   continuationValue: z.number(),
-  acceptanceProbabilities: z.record(z.string(), z.number()),
+  acceptanceProbabilities: z.record(z.string(), probabilitySchema),
+  bayesian: bayesianAuditSchema.optional(),
   strategyHint: z.string().optional(),
   disclosureHint: z.string().optional(),
 });
@@ -58,18 +100,18 @@ const gameParamsSchema = z.object({
 // strict response_format rejects `propertyNames`/optional properties. Converted to
 // gameParamsSchema after the call.
 const gameAgentSchema = z.object({
-  typeBelief: z.object({
-    flexible: z.number(),
-    marketAligned: z.number(),
-    capacityConstrained: z.number(),
-  }),
-  reservationRate: z.object({ mean: z.number(), sd: z.number() }),
-  concessionTendency: z.number(),
-  serviceRisk: z.number(),
-  memoryConfidence: z.number(),
+  carrierPrior: beliefSchema,
+  reservationRate: z.object({ mean: z.number(), sd: z.number().positive() }),
+  concessionTendency: probabilitySchema,
+  serviceRisk: probabilitySchema,
+  memoryConfidence: probabilitySchema,
   continuationValue: z.number(),
-  acceptanceProbabilities: z.array(
-    z.object({ rate: z.number(), acceptProb: z.number() }),
+  observationLikelihoods: beliefSchema,
+  typeConditionedAcceptanceProbabilities: z.array(
+    z.object({
+      rate: z.number().positive(),
+      acceptance: beliefSchema,
+    }),
   ),
   strategyHint: z.string().nullable(),
   disclosureHint: z.string().nullable(),
@@ -83,14 +125,14 @@ const decisionSchema = z.object({
   marketDisclosure: z.string(),
   relationshipSignal: z.string(),
   urgencyDisclosure: z.string(),
-  confidence: z.number(),
+  confidence: probabilitySchema,
   reason: z.string(),
 });
 
 const euRowSchema = z.object({
   candidate: z.string(),
   rate: z.number().nullable(),
-  acceptProb: z.number(),
+  acceptProb: probabilitySchema,
   uS: z.number(),
   eu: z.number(),
 });
@@ -131,6 +173,8 @@ const contextSchema = z.object({
   history: z.array(historyItemSchema),
   competingQuotes: z.array(competingQuoteSchema),
   carrierQuote: z.number(),
+  currentRoundEvidence: currentRoundEvidenceSchema,
+  previousBayesianAudit: bayesianAuditSchema.optional(),
   round: z.number(),
   writingStyle: z.string(),
   signOffName: z.string(),
@@ -179,19 +223,59 @@ const constructGame = createStep({
       })
       .then((r) => r.object);
 
-    // Array -> record keyed by rate string (what the solver looks up).
-    const acceptanceProbabilities: Record<string, number> = {};
-    for (const a of raw.acceptanceProbabilities) {
-      acceptanceProbabilities[String(a.rate)] = a.acceptProb;
+    const typeConditionedAcceptanceProbabilities: TypeConditionedAcceptanceProbabilities =
+      {};
+    if (
+      raw.typeConditionedAcceptanceProbabilities.length !== candidateRates.length
+    ) {
+      throw new Error(
+        "game agent must return exactly one type-conditioned estimate per candidate rate",
+      );
     }
+    for (const rate of candidateRates) {
+      const estimates = raw.typeConditionedAcceptanceProbabilities.filter(
+        (item) => item.rate === rate,
+      );
+      if (estimates.length !== 1) {
+        throw new Error(
+          `game agent must return exactly one type-conditioned acceptance estimate for rate ${rate}`,
+        );
+      }
+      typeConditionedAcceptanceProbabilities[String(rate)] =
+        estimates[0].acceptance;
+    }
+    assertMonotoneAcceptance(typeConditionedAcceptanceProbabilities);
+
+    // Priors describe the game at the start of this outreach. Freeze them after
+    // round 1 so earlier same-shipment replies cannot leak into cross-shipment
+    // memory and alter the nominal initial belief on later rounds.
+    const previousAudit = ctx.previousBayesianAudit;
+    const carrierPrior = previousAudit?.carrierPrior ?? raw.carrierPrior;
+    const marketPrior =
+      previousAudit?.marketPrior ??
+      deriveMarketPrior(ctx.currentRoundEvidence.currentQuote, marketEstimate);
+    const memoryConfidenceWeight =
+      previousAudit?.memoryConfidenceWeight ?? raw.memoryConfidence;
+    const { audit, marginalizedAcceptanceProbabilities } =
+      constructBayesianAudit({
+        evidence: ctx.currentRoundEvidence,
+        carrierPrior,
+        marketPrior,
+        memoryConfidenceWeight,
+        previousPosterior: previousAudit?.currentPosterior,
+        observationLikelihoods: raw.observationLikelihoods,
+        typeConditionedAcceptanceProbabilities,
+      });
+
     const gameParams: GameParams = {
-      typeBelief: raw.typeBelief,
+      typeBelief: audit.currentPosterior,
       reservationRate: raw.reservationRate,
       concessionTendency: raw.concessionTendency,
       serviceRisk: raw.serviceRisk,
-      memoryConfidence: raw.memoryConfidence,
+      memoryConfidence: audit.memoryConfidenceWeight,
       continuationValue: raw.continuationValue,
-      acceptanceProbabilities,
+      acceptanceProbabilities: marginalizedAcceptanceProbabilities,
+      bayesian: audit,
       strategyHint: raw.strategyHint ?? undefined,
       disclosureHint: raw.disclosureHint ?? undefined,
     };
@@ -325,7 +409,16 @@ COMMERCIAL LIMITS (for context — do not disclose to the carrier):
 
 THE CARRIER'S CURRENT QUOTE: ${ctx.carrierQuote}
 
-CANDIDATE COUNTEROFFER RATES (estimate P(accept) for EACH of these exact rates, keyed by the number as a string): ${candidateRates.join(", ")}
+CURRENT ROUND EVIDENCE (observation only; do not include it in carrierPrior):
+- Intent: ${ctx.currentRoundEvidence.intent}
+- Current quote: ${ctx.currentRoundEvidence.currentQuote}
+- Previous quote: ${fmt(ctx.currentRoundEvidence.previousQuote)}
+- Concession from previous quote: ${fmt(ctx.currentRoundEvidence.concessionFromPreviousQuote)}${ctx.currentRoundEvidence.concessionPctFromPreviousQuote == null ? "" : ` (${(ctx.currentRoundEvidence.concessionPctFromPreviousQuote * 100).toFixed(2)}%)`}
+- Notes: ${ctx.currentRoundEvidence.notes ?? "n/a"}
+- Transit time: ${ctx.currentRoundEvidence.transitDays == null ? "n/a" : `${ctx.currentRoundEvidence.transitDays} day(s)`}
+- Response latency: ${ctx.currentRoundEvidence.responseLatencyMinutes == null ? "n/a" : `${ctx.currentRoundEvidence.responseLatencyMinutes.toFixed(1)} minutes`}
+
+CANDIDATE COUNTEROFFER RATES (estimate P(accept | rate, type) for EACH exact rate and EACH carrier type): ${candidateRates.join(", ")}
 
 Estimate the game parameters G(i,t) for this carrier this round.`;
 }
@@ -361,4 +454,27 @@ Write the opening and closing prose for the reply. The exact rate is added autom
 
 function fmt(n: number | null): string {
   return n == null ? "n/a" : String(n);
+}
+
+function assertMonotoneAcceptance(
+  estimates: TypeConditionedAcceptanceProbabilities,
+): void {
+  const ordered = Object.entries(estimates).sort(
+    ([rateA], [rateB]) => Number(rateA) - Number(rateB),
+  );
+  for (let index = 1; index < ordered.length; index++) {
+    const previous = ordered[index - 1][1];
+    const current = ordered[index][1];
+    for (const type of [
+      "flexible",
+      "marketAligned",
+      "capacityConstrained",
+    ] as const) {
+      if (current[type] < previous[type]) {
+        throw new Error(
+          `game agent returned decreasing ${type} acceptance probabilities`,
+        );
+      }
+    }
+  }
 }

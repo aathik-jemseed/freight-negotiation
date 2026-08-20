@@ -17,6 +17,40 @@ export type ObservationLikelihoods = TypeBelief;
 export type Posterior = TypeBelief;
 export type AcceptanceProbabilitiesByCarrierType = TypeBelief;
 
+// Structured evidence from the single carrier reply that caused this round.
+// Keeping it separate from cross-shipment memory prevents the current observation
+// being counted once in the prior and again in the Bayesian update.
+export type CurrentRoundEvidence = {
+  intent: "quote" | "decline" | "question" | "other";
+  currentQuote: number;
+  previousQuote: number | null;
+  concessionFromPreviousQuote: number | null;
+  concessionPctFromPreviousQuote: number | null;
+  notes: string | null;
+  transitDays: number | null;
+  responseLatencyMinutes: number | null;
+};
+
+export type TypeConditionedAcceptanceProbabilities = Record<
+  string,
+  AcceptanceProbabilitiesByCarrierType
+>;
+
+// Complete deterministic Bayesian calculation retained on each round. Optional
+// on GameParams so rounds persisted before the Bayesian integration remain usable.
+export type BayesianAudit = {
+  evidence: CurrentRoundEvidence;
+  carrierPrior: CarrierPrior;
+  marketPrior: MarketPrior;
+  memoryConfidenceWeight: number;
+  pooledInitialBelief: PooledInitialBelief;
+  previousPosterior: Posterior | null;
+  observationLikelihoods: ObservationLikelihoods;
+  currentPosterior: Posterior;
+  typeConditionedAcceptanceProbabilities: TypeConditionedAcceptanceProbabilities;
+  marginalizedAcceptanceProbabilities: Record<string, number>;
+};
+
 // The current market picture Z(t), including the evidence provenance retained in
 // each negotiation round for audit and matched-case replay.
 export type MarketEstimate = {
@@ -46,9 +80,10 @@ export type CommercialContext = {
   deadline: string; // ISO date — reuses shipment.pickupDate
 };
 
-// Carrier-specific game parameters G(i,t) = C(M(i,t), X(t), Z(t)) produced by the
-// game agent (the LLM's job). Numbers only — the solver does the arithmetic.
+// Carrier-specific game parameters G(i,t) = C(M(i,t), X(t), Z(t)). The game agent
+// estimates uncertain inputs; deterministic code builds the beliefs and marginals.
 export type GameParams = {
+  // Current posterior. Kept at the top level for the existing solver/UI contract.
   typeBelief: TypeBelief;
   reservationRate: { mean: number; sd: number };
   concessionTendency: number; // expected fractional concession per round, e.g. 0.051
@@ -59,8 +94,10 @@ export type GameParams = {
   // alternative carrier). Forward-looking and belief-dependent, so the agent
   // estimates it; the solver treats it as a fixed input to the EU comparison.
   continuationValue: number;
-  // P(accept | q) the agent estimates for each candidate rate (keyed by rate string).
+  // Deterministically marginalized P(accept | q), keyed by candidate rate. The
+  // solver consumes this record and never consumes the type-conditioned values.
   acceptanceProbabilities: Record<string, number>;
+  bayesian?: BayesianAudit;
   // Qualitative policy hints; the solver still owns the final rate + guardrails.
   strategyHint?: string;
   disclosureHint?: string;
