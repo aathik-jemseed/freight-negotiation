@@ -33,6 +33,7 @@ export const shipments = pgTable("shipments", {
   destination: text("destination").notNull(),
   weightKg: integer("weight_kg").notNull(),
   pickupDate: date("pickup_date").notNull(),
+  requiredMaxTransitDays: integer("required_max_transit_days"),
   marketLowRate: numeric("market_low_rate"),
   marketMidpoint: numeric("market_midpoint"),
   marketHighRate: numeric("market_high_rate"),

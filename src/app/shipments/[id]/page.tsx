@@ -200,6 +200,14 @@ export default async function ShipmentDetailPage({
               value={`${shipment.weightKg.toLocaleString()} kg`}
             />
             <Field label="Pickup date" value={formatDate(shipment.pickupDate)} />
+            <Field
+              label="Maximum transit"
+              value={
+                shipment.requiredMaxTransitDays == null
+                  ? "Not specified"
+                  : `${shipment.requiredMaxTransitDays} day${shipment.requiredMaxTransitDays === 1 ? "" : "s"}`
+              }
+            />
             <Field label="Status" value={shipment.status} />
             <Field label="Created" value={formatDate(shipment.createdAt)} />
           </dl>

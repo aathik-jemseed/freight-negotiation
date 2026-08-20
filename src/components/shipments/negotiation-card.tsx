@@ -273,6 +273,10 @@ function Why({
                 label="continuation V"
                 value={money(g.continuationValue, currency)}
               />
+              <Param
+                label="disagreement V"
+                value={money(g.disagreementValue, currency)}
+              />
             </div>
             {g.bayesian ? (
               <BayesianAuditView audit={g.bayesian} currency={currency} />
@@ -287,13 +291,23 @@ function Why({
                 <TableRow>
                   <TableHead>Option</TableHead>
                   <TableHead className="text-right">P(accept)</TableHead>
-                  <TableHead className="text-right">U_S</TableHead>
-                  <TableHead className="text-right">EU</TableHead>
+                  <TableHead className="text-right">Revenue</TableHead>
+                  <TableHead className="text-right">Carrier rate</TableHead>
+                  <TableHead className="text-right">Service risk</TableHead>
+                  <TableHead className="text-right">Delay</TableHead>
+                  <TableHead className="text-right">Round</TableHead>
+                  <TableHead className="text-right">Accepted payoff</TableHead>
+                  <TableHead className="text-right">Future value</TableHead>
+                  <TableHead className="text-right">Final EU</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {eu.map((r, i) => {
-                  const best = r.eu === Math.max(...eu.map((x) => x.eu));
+                  const finalExpectedUtility =
+                    r.finalExpectedUtility ?? r.eu;
+                  const best =
+                    finalExpectedUtility ===
+                    Math.max(...eu.map((x) => x.finalExpectedUtility ?? x.eu));
                   return (
                     <TableRow key={i} className={best ? "font-medium" : undefined}>
                       <TableCell>{r.candidate}</TableCell>
@@ -301,10 +315,36 @@ function Why({
                         {(r.acceptProb * 100).toFixed(0)}%
                       </TableCell>
                       <TableCell className="text-right">
-                        {money(r.uS, currency)}
+                        {money(r.revenue, currency)}
                       </TableCell>
                       <TableCell className="text-right">
-                        {money(r.eu, currency)}
+                        {money(r.carrierRate ?? r.rate, currency)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {money(r.serviceRiskPenalty, currency)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {money(r.delayPenalty, currency)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {money(r.roundPenalty, currency)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {money(r.acceptedPayoff ?? r.uS, currency)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <span className="whitespace-nowrap">
+                          {money(
+                            r.continuationOrDisagreementValue,
+                            currency,
+                          )}
+                          {r.futureValueKind
+                            ? ` ${r.futureValueKind}`
+                            : ""}
+                        </span>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {money(finalExpectedUtility, currency)}
                       </TableCell>
                     </TableRow>
                   );
@@ -474,7 +514,10 @@ function numOrNull(s: string | null): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function money(amount: number | null, currency: string): string {
+function money(
+  amount: number | null | undefined,
+  currency: string,
+): string {
   if (amount == null) return "—";
   const symbol = currency === "GBP" ? "£" : currency === "USD" ? "$" : "";
   const value = Math.round(amount).toLocaleString();

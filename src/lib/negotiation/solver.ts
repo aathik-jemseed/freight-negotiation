@@ -1,5 +1,6 @@
 import { NEGOTIATION_CONFIG, type NegotiationConfig } from "./config";
 import type {
+  CompetingQuote,
   EuTableRow,
   GameParams,
   NegotiationAction,
@@ -50,6 +51,55 @@ export function operationalRiskCost(
   return serviceRisk * config.lambdaCancel + expectedDelayDays * config.lambdaDelay;
 }
 
+export function calculateExpectedDelayDays(
+  carrierTransitDays: number | null | undefined,
+  requiredMaxTransitDays: number | null | undefined,
+): number {
+  if (
+    carrierTransitDays == null ||
+    requiredMaxTransitDays == null ||
+    !Number.isFinite(carrierTransitDays) ||
+    !Number.isFinite(requiredMaxTransitDays)
+  ) {
+    return 0;
+  }
+  return Math.max(0, carrierTransitDays - requiredMaxTransitDays);
+}
+
+// The terminal fallback uses only real, comparable and commercially feasible
+// competing quotes. Missing reliability data adds no unobserved risk estimate.
+export function calculateDisagreementValue(args: {
+  revenue: number;
+  maxRate: number;
+  currency: string;
+  competingQuotes: CompetingQuote[];
+  config?: NegotiationConfig;
+}): number {
+  const config = args.config ?? NEGOTIATION_CONFIG;
+  const currency = args.currency.toUpperCase();
+  let best = 0;
+
+  for (const quote of args.competingQuotes) {
+    if (
+      quote.currency.toUpperCase() !== currency ||
+      quote.rate > args.maxRate ||
+      quote.rate <= 0
+    ) {
+      continue;
+    }
+    const serviceRisk =
+      quote.reliability == null ? 0 : clamp(1 - quote.reliability, 0, 1);
+    best = Math.max(
+      best,
+      args.revenue -
+        quote.rate -
+        operationalRiskCost(serviceRisk, 0, config),
+    );
+  }
+
+  return Math.max(0, best);
+}
+
 // Candidate counteroffer rates: `candidateCount` points spread between the target
 // rate and the lower of (carrier quote, ceiling), rounded. The game agent estimates
 // type-conditioned acceptance at these exact rates; deterministic construction
@@ -85,7 +135,8 @@ export type SelectActionInput = {
   params: GameParams;
   pickupDate: string; // ISO — deadline pressure
   hasAlternative: boolean; // real competing quotes exist
-  expectedDelayDays?: number;
+  carrierTransitDays?: number | null;
+  requiredMaxTransitDays?: number | null;
   config?: NegotiationConfig;
 };
 
@@ -96,21 +147,34 @@ export function selectAction(input: SelectActionInput): {
 } {
   const config = input.config ?? NEGOTIATION_CONFIG;
   const { params, revenue, maxRate, round: k, carrierQuote } = input;
+  const roundsExhausted = k >= config.maxRounds;
   // Continuation value can never be worth more than the best achievable margin
-  // (revenue − target rate); clamp as a safety net against a mis-estimated V.
-  const V = clamp(
-    params.continuationValue,
-    0,
-    Math.max(0, revenue - input.targetRate),
-  );
+  // (revenue - target rate); clamp as a safety net against a mis-estimated V.
+  // At the terminal horizon, Chapter 3 defines V(K+1) as disagreement value.
+  const futureValueKind = roundsExhausted
+    ? "disagreement"
+    : "continuation";
+  const V = roundsExhausted
+    ? params.disagreementValue
+    : clamp(
+        params.continuationValue,
+        0,
+        Math.max(0, revenue - input.targetRate),
+      );
 
+  const expectedDelayDays = calculateExpectedDelayDays(
+    input.carrierTransitDays,
+    input.requiredMaxTransitDays,
+  );
   const operationalRisk = operationalRiskCost(
     params.serviceRisk,
-    input.expectedDelayDays ?? 0,
+    expectedDelayDays,
     config,
   );
+  const serviceRiskPenalty = params.serviceRisk * config.lambdaCancel;
+  const delayPenalty = expectedDelayDays * config.lambdaDelay;
   const roundCost = effectiveRoundCost(input.pickupDate, config);
-  const roundsExhausted = k >= config.maxRounds;
+  const roundPenalty = roundCost * k;
 
   const rows: EuTableRow[] = [];
 
@@ -120,12 +184,22 @@ export function selectAction(input: SelectActionInput): {
       if (rate > maxRate) continue; // hard ceiling: never propose above maxRate
       const acceptProb = acceptanceProbability(rate, params);
       const uS = payoffUS({ revenue, rate, operationalRisk, roundCost, round: k });
+      const eu = expectedUtility({ acceptProb, uS, continuationValue: V });
       rows.push({
         candidate: `counter ${rate}`,
         rate,
         acceptProb,
         uS,
-        eu: expectedUtility({ acceptProb, uS, continuationValue: V }),
+        eu,
+        revenue,
+        carrierRate: rate,
+        serviceRiskPenalty,
+        delayPenalty,
+        roundPenalty,
+        acceptedPayoff: uS,
+        continuationOrDisagreementValue: V,
+        futureValueKind,
+        finalExpectedUtility: eu,
       });
     }
   }
@@ -145,11 +219,35 @@ export function selectAction(input: SelectActionInput): {
       acceptProb: 1,
       uS,
       eu: uS,
+      revenue,
+      carrierRate: carrierQuote,
+      serviceRiskPenalty,
+      delayPenalty,
+      roundPenalty,
+      acceptedPayoff: uS,
+      continuationOrDisagreementValue: V,
+      futureValueKind,
+      finalExpectedUtility: uS,
     });
   }
 
   // Walk away — worth the continuation value V (switch to alternative / escalate).
-  rows.push({ candidate: "reject", rate: null, acceptProb: 0, uS: V, eu: V });
+  rows.push({
+    candidate: "reject",
+    rate: null,
+    acceptProb: 0,
+    uS: 0,
+    eu: V,
+    revenue,
+    carrierRate: null,
+    serviceRiskPenalty: 0,
+    delayPenalty: 0,
+    roundPenalty: 0,
+    acceptedPayoff: 0,
+    continuationOrDisagreementValue: V,
+    futureValueKind,
+    finalExpectedUtility: V,
+  });
 
   // Argmax over expected utility.
   const best = rows.reduce((a, b) => (b.eu > a.eu ? b : a));

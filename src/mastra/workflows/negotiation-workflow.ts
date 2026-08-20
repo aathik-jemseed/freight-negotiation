@@ -7,7 +7,11 @@ import {
 } from "../../lib/negotiation/bayesian";
 import { deriveCommercialContext } from "../../lib/negotiation/limits";
 import { resolveMarketEstimate } from "../../lib/negotiation/market-estimate";
-import { buildCandidateRates, selectAction } from "../../lib/negotiation/solver";
+import {
+  buildCandidateRates,
+  calculateDisagreementValue,
+  selectAction,
+} from "../../lib/negotiation/solver";
 import type {
   GameParams,
   MarketEstimate,
@@ -89,6 +93,7 @@ const gameParamsSchema = z.object({
   serviceRisk: probabilitySchema,
   memoryConfidence: probabilitySchema,
   continuationValue: z.number(),
+  disagreementValue: z.number(),
   acceptanceProbabilities: z.record(z.string(), probabilitySchema),
   bayesian: bayesianAuditSchema.optional(),
   strategyHint: z.string().optional(),
@@ -135,6 +140,15 @@ const euRowSchema = z.object({
   acceptProb: probabilitySchema,
   uS: z.number(),
   eu: z.number(),
+  revenue: z.number(),
+  carrierRate: z.number().nullable(),
+  serviceRiskPenalty: z.number(),
+  delayPenalty: z.number(),
+  roundPenalty: z.number(),
+  acceptedPayoff: z.number(),
+  continuationOrDisagreementValue: z.number(),
+  futureValueKind: z.enum(["continuation", "disagreement"]),
+  finalExpectedUtility: z.number(),
 });
 
 const historyItemSchema = z.object({
@@ -168,6 +182,7 @@ const contextSchema = z.object({
     destination: z.string(),
     weightKg: z.number(),
     pickupDate: z.string(),
+    requiredMaxTransitDays: z.number().int().positive().nullable(),
   }),
   profile: z.string(),
   history: z.array(historyItemSchema),
@@ -274,6 +289,12 @@ const constructGame = createStep({
       serviceRisk: raw.serviceRisk,
       memoryConfidence: audit.memoryConfidenceWeight,
       continuationValue: raw.continuationValue,
+      disagreementValue: calculateDisagreementValue({
+        revenue: commercial.customerRevenue,
+        maxRate: commercial.maxRate,
+        currency: marketEstimate.currency,
+        competingQuotes: ctx.competingQuotes,
+      }),
       acceptanceProbabilities: marginalizedAcceptanceProbabilities,
       bayesian: audit,
       strategyHint: raw.strategyHint ?? undefined,
@@ -304,6 +325,8 @@ const decide = createStep({
       params: ctx.gameParams,
       pickupDate: ctx.shipment.pickupDate,
       hasAlternative: ctx.hasAlternative,
+      carrierTransitDays: ctx.currentRoundEvidence.transitDays,
+      requiredMaxTransitDays: ctx.shipment.requiredMaxTransitDays,
     });
     return { ...ctx, decision, euTable };
   },
@@ -395,6 +418,7 @@ SHIPMENT:
 - Lane: ${ctx.shipment.origin} → ${ctx.shipment.destination}
 - Weight: ${ctx.shipment.weightKg} kg
 - Pickup: ${ctx.shipment.pickupDate}
+- Required maximum transit: ${ctx.shipment.requiredMaxTransitDays == null ? "not specified" : `${ctx.shipment.requiredMaxTransitDays} day(s)`}
 
 MARKET PICTURE Z(t):
 - Market range: ${market.currency} ${market.low}–${market.high} (mid ${market.mid})

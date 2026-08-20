@@ -87,6 +87,7 @@ function shipmentValues(data: ShipmentInput) {
     destination: data.destination,
     weightKg: data.weightKg,
     pickupDate: data.pickupDate,
+    requiredMaxTransitDays: data.requiredMaxTransitDays ?? null,
     marketLowRate: hasMarketSnapshot ? String(data.marketLowRate) : null,
     marketMidpoint: hasMarketSnapshot ? String(data.marketMidpoint) : null,
     marketHighRate: hasMarketSnapshot ? String(data.marketHighRate) : null,
@@ -113,6 +114,7 @@ function sameMatchedCase(
     current.destination === next.destination &&
     current.weightKg === next.weightKg &&
     current.pickupDate === next.pickupDate &&
+    current.requiredMaxTransitDays === next.requiredMaxTransitDays &&
     nullableNumber(current.marketLowRate) === nullableNumber(next.marketLowRate) &&
     nullableNumber(current.marketMidpoint) ===
       nullableNumber(next.marketMidpoint) &&

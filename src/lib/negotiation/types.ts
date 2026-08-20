@@ -94,6 +94,9 @@ export type GameParams = {
   // alternative carrier). Forward-looking and belief-dependent, so the agent
   // estimates it; the solver treats it as a fixed input to the EU comparison.
   continuationValue: number;
+  // V(K+1): payoff from the best feasible fallback after the final round. Built
+  // deterministically from real competing quotes; zero means no quantified fallback.
+  disagreementValue: number;
   // Deterministically marginalized P(accept | q), keyed by candidate rate. The
   // solver consumes this record and never consumes the type-conditioned values.
   acceptanceProbabilities: Record<string, number>;
@@ -127,4 +130,13 @@ export type EuTableRow = {
   acceptProb: number;
   uS: number; // shipper payoff if the carrier accepts this rate
   eu: number; // expected utility
+  revenue: number;
+  carrierRate: number | null;
+  serviceRiskPenalty: number;
+  delayPenalty: number;
+  roundPenalty: number;
+  acceptedPayoff: number;
+  continuationOrDisagreementValue: number;
+  futureValueKind: "continuation" | "disagreement";
+  finalExpectedUtility: number;
 };

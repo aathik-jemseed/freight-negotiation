@@ -38,6 +38,7 @@ export function renderRateRequestEmail({
   const lane = `${shipment.origin} → ${shipment.destination}`;
   const weight = `${shipment.weightKg.toLocaleString()} kg`;
   const pickup = formatDate(shipment.pickupDate);
+  const requiredTransit = shipment.requiredMaxTransitDays;
   const openingLine = opening?.trim() || DEFAULT_OPENING;
   const closingLine = closing?.trim();
   const signOff = signOffName?.trim() || "Freight Desk";
@@ -53,6 +54,9 @@ export function renderRateRequestEmail({
     `Destination: ${shipment.destination}`,
     `Weight: ${weight}`,
     `Pickup date: ${pickup}`,
+    ...(requiredTransit != null
+      ? [`Required maximum transit: ${requiredTransit} day${requiredTransit === 1 ? "" : "s"}`]
+      : []),
     "",
     `Please reply to this email with your all-in rate and estimated transit time.`,
     ...(closingLine ? ["", closingLine] : []),
@@ -71,6 +75,7 @@ export function renderRateRequestEmail({
           <tr><td style="padding: 4px 16px 4px 0; color: #6b7280;">Destination</td><td style="padding: 4px 0; font-weight: 600;">${escapeHtml(shipment.destination)}</td></tr>
           <tr><td style="padding: 4px 16px 4px 0; color: #6b7280;">Weight</td><td style="padding: 4px 0; font-weight: 600;">${escapeHtml(weight)}</td></tr>
           <tr><td style="padding: 4px 16px 4px 0; color: #6b7280;">Pickup date</td><td style="padding: 4px 0; font-weight: 600;">${escapeHtml(pickup)}</td></tr>
+          ${requiredTransit == null ? "" : `<tr><td style="padding: 4px 16px 4px 0; color: #6b7280;">Required maximum transit</td><td style="padding: 4px 0; font-weight: 600;">${requiredTransit} day${requiredTransit === 1 ? "" : "s"}</td></tr>`}
         </tbody>
       </table>
       <p><strong>Please reply to this email</strong> with your all-in rate and estimated transit time.</p>

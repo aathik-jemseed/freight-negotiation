@@ -5,7 +5,10 @@
 //          £1,200 £311.25, £1,280 £315.10, and reject £280).
 // Round 2: carrier replies £1,300 -> must accept (EU £300 > counters and reject).
 
-import { selectAction } from "../src/lib/negotiation/solver";
+import {
+  calculateDisagreementValue,
+  selectAction,
+} from "../src/lib/negotiation/solver";
 import {
   constructBayesianAudit,
   deriveMarketPrior,
@@ -51,13 +54,14 @@ const round1Params: GameParams = {
   serviceRisk: 0.04, // on-time 96% -> operational risk 0.04 * 1000 = £40
   memoryConfidence: 0.78,
   continuationValue: 280,
+  disagreementValue: 0,
   acceptanceProbabilities: { "1200": 0.25, "1240": 0.55, "1280": 0.78 },
   strategyHint: "carrier concedes ~5% once shown market evidence",
 };
 
 const r1 = selectAction({
   carrierQuote: 1420,
-  candidateRates: [1200, 1240, 1280],
+  candidateRates: [1200, 1240, 1280, 1400],
   revenue: 1650,
   targetRate: 1220,
   maxRate: 1350,
@@ -73,6 +77,7 @@ check("EU £1,200", r1.euTable.find((r) => r.rate === 1200)?.eu, 311.25);
 check("EU £1,240", r1.euTable.find((r) => r.rate === 1240)?.eu, 326.75);
 check("EU £1,280", r1.euTable.find((r) => r.rate === 1280)?.eu, 315.1);
 check("accept £1,420 excluded (above ceiling)", r1.euTable.some((r) => r.candidate.startsWith("accept")), false);
+check("offer above ceiling never selected", r1.euTable.some((r) => (r.rate ?? 0) > 1350), false);
 
 // ---- Round 2 --------------------------------------------------------------
 console.log("\nRound 2 — carrier replies £1,300:");
@@ -83,6 +88,7 @@ const round2Params: GameParams = {
   serviceRisk: 0.04,
   memoryConfidence: 0.84,
   continuationValue: 270,
+  disagreementValue: 0,
   acceptanceProbabilities: { "1240": 0.2, "1280": 0.4 },
 };
 
@@ -101,6 +107,102 @@ printEu(r2.euTable);
 check("action", r2.decision.action, "accept");
 check("accepted rate", r2.decision.proposedRate, 1300);
 check("U_S accept £1,300", r2.euTable.find((r) => r.rate === 1300)?.uS, 300);
+
+// ---- Chapter 3 payoff components ------------------------------------------
+console.log("\nFinite-horizon payoff components:");
+const terminal = selectAction({
+  carrierQuote: 1420,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1220,
+  maxRate: 1350,
+  round: 5,
+  params: {
+    ...round1Params,
+    continuationValue: 400,
+    disagreementValue: 175,
+  },
+  pickupDate: farPickup,
+  hasAlternative: true,
+});
+const terminalReject = terminal.euTable.find((row) => row.candidate === "reject");
+check("terminal uses disagreement value", terminalReject?.eu, 175, 0);
+check("terminal future value is labelled disagreement", terminalReject?.futureValueKind, "disagreement");
+
+const delayed = selectAction({
+  carrierQuote: 1420,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1220,
+  maxRate: 1350,
+  round: 1,
+  params: {
+    ...round1Params,
+    acceptanceProbabilities: { "1200": 1 },
+  },
+  pickupDate: farPickup,
+  hasAlternative: true,
+  carrierTransitDays: 5,
+  requiredMaxTransitDays: 2,
+});
+const delayedOffer = delayed.euTable.find((row) => row.rate === 1200);
+check("delay penalty uses excess transit days", delayedOffer?.delayPenalty, 180, 0);
+check("round penalty uses lambda_N * k", delayedOffer?.roundPenalty, 5, 0);
+check("accepted payoff persists all penalties", delayedOffer?.acceptedPayoff, 225, 0);
+
+const noDelayData = selectAction({
+  carrierQuote: 1420,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1220,
+  maxRate: 1350,
+  round: 1,
+  params: round1Params,
+  pickupDate: farPickup,
+  hasAlternative: true,
+  carrierTransitDays: 5,
+  requiredMaxTransitDays: null,
+});
+check(
+  "delay penalty is zero without a shipment maximum",
+  noDelayData.euTable.find((row) => row.rate === 1200)?.delayPenalty,
+  0,
+  0,
+);
+
+const thirdRound = selectAction({
+  carrierQuote: 1420,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1220,
+  maxRate: 1350,
+  round: 3,
+  params: round1Params,
+  pickupDate: farPickup,
+  hasAlternative: true,
+});
+check(
+  "round 3 penalty",
+  thirdRound.euTable.find((row) => row.rate === 1200)?.roundPenalty,
+  15,
+  0,
+);
+
+check(
+  "disagreement uses best feasible same-currency fallback",
+  calculateDisagreementValue({
+    revenue: 1650,
+    maxRate: 1350,
+    currency: "GBP",
+    competingQuotes: [
+      { carrierName: "A", rate: 1320, currency: "GBP", reliability: null },
+      { carrierName: "B", rate: 1400, currency: "GBP", reliability: 1 },
+      { carrierName: "C", rate: 1000, currency: "USD", reliability: 1 },
+    ],
+  }),
+  330,
+  0,
+);
 
 // ---- Deterministic Bayesian construction ----------------------------------
 console.log("\nBayesian marginalization feeds the solver:");
@@ -176,6 +278,7 @@ const bayesianParams: GameParams = {
   serviceRisk: 0.04,
   memoryConfidence: audit.memoryConfidenceWeight,
   continuationValue: 250,
+  disagreementValue: 0,
   acceptanceProbabilities: marginalizedAcceptanceProbabilities,
   bayesian: audit,
 };

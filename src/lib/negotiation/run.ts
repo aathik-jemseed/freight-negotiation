@@ -106,6 +106,7 @@ export async function runNegotiationTurn(
         destination: shipment.destination,
         weightKg: shipment.weightKg,
         pickupDate: shipment.pickupDate,
+        requiredMaxTransitDays: shipment.requiredMaxTransitDays,
       },
       profile: workingMemory ?? "",
       history,

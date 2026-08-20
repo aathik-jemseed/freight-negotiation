@@ -67,6 +67,7 @@ export function ShipmentFormDialog({
       destination: shipment?.destination ?? "",
       weightKg: shipment?.weightKg ?? "",
       pickupDate: shipment?.pickupDate ?? "",
+      requiredMaxTransitDays: shipment?.requiredMaxTransitDays ?? "",
       marketLowRate: shipment?.marketLowRate ?? "",
       marketMidpoint: shipment?.marketMidpoint ?? "",
       marketHighRate: shipment?.marketHighRate ?? "",
@@ -120,7 +121,7 @@ export function ShipmentFormDialog({
           <form onSubmit={form.handleSubmit(onSubmit)} className="grid gap-6">
             <fieldset className="grid gap-4">
               <legend className="mb-3 text-sm font-medium">Shipment</legend>
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-3">
                 <FormField
                   control={form.control}
                   name="origin"
@@ -194,6 +195,27 @@ export function ShipmentFormDialog({
                       </FormLabel>
                       <FormControl>
                         <Input type="date" {...field} readOnly={caseLocked} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="requiredMaxTransitDays"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Maximum transit (days)</FormLabel>
+                      <FormControl>
+                        <Input
+                          type="number"
+                          min={1}
+                          step={1}
+                          placeholder="3"
+                          {...field}
+                          readOnly={caseLocked}
+                          value={field.value == null ? "" : String(field.value)}
+                        />
                       </FormControl>
                       <FormMessage />
                     </FormItem>

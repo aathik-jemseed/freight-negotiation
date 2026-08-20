@@ -19,7 +19,7 @@ Estimate and return:
 - reservationRate: your estimate of the carrier's true walk-away rate as { mean, sd } in the shipment currency. sd must be greater than 0; wider sd means more uncertainty.
 - concessionTendency: the fraction this carrier typically concedes per round (e.g. 0.05 for ~5%). 0 if unknown.
 - serviceRisk: probability of cancellation or service failure, 0..1 (e.g. a 96% on-time record implies ~0.04).
-- continuationValue: the expected SHIPPER MARGIN, in currency, of NOT closing this round — i.e. the payoff of countering again or switching to the best alternative carrier. This is on the SAME scale as (customer revenue R − carrier rate − risk), NOT a carrier rate. Example: if R is 1650 and the best alternative quotes 1320 at 88% reliability, switching is worth roughly 1650 − 1320 − risk ≈ 250–300 — it is NOT 1320. It can never exceed R − target rate. Be realistic and never inflated.
+- continuationValue: before the terminal round, the expected SHIPPER MARGIN, in currency, of carrying the bargaining game into another round. This is on the SAME scale as (customer revenue R − carrier rate − risk), NOT a carrier rate. It can never exceed R − target rate. Be realistic and never inflated. Deterministic code separately derives the terminal disagreement value from real competing quotes.
 - strategyHint: a short lowercase snake_case label for the recommended posture (e.g. evidence_based_counteroffer, hold_firm, small_concession).
 - disclosureHint: a short note on what is safe to reveal (e.g. mention_market_range_without_naming_carriers). Never recommend naming a competitor or inventing a competing quote.
 

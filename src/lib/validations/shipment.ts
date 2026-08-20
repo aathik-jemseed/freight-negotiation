@@ -22,6 +22,16 @@ const optionalPositiveRate = (label: string) =>
       .optional(),
   );
 
+const optionalPositiveInteger = (label: string) =>
+  z.preprocess(
+    (value) => (value === "" || value == null ? undefined : value),
+    z.coerce
+      .number({ message: `${label} must be a number` })
+      .int(`${label} must be a whole number`)
+      .positive(`${label} must be greater than 0`)
+      .optional(),
+  );
+
 export const shipmentSchema = z
   .object({
     origin: z.string().trim().min(1, "Origin is required"),
@@ -31,6 +41,9 @@ export const shipmentSchema = z
       .int("Weight must be a whole number")
       .positive("Weight must be greater than 0"),
     pickupDate: z.string().min(1, "Pickup date is required"),
+    requiredMaxTransitDays: optionalPositiveInteger(
+      "Maximum transit duration",
+    ),
     marketLowRate: optionalPositiveRate("Market low rate"),
     marketMidpoint: optionalPositiveRate("Market midpoint"),
     marketHighRate: optionalPositiveRate("Market high rate"),
