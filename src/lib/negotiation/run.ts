@@ -8,6 +8,7 @@ import {
   negotiationRounds,
   shipments,
 } from "@/db/schema";
+import type { Carrier, Shipment } from "@/db/schema";
 import { getCarrierMemory } from "@/lib/carrier-memory";
 import { getSettings } from "@/lib/settings";
 import { renderNegotiationEmail } from "@/lib/email/negotiation-reply";
@@ -16,13 +17,137 @@ import { manualMarketEstimateFromShipment } from "@/lib/negotiation/market-estim
 import { loadStructuredCarrierHistory } from "@/lib/experiments";
 import { prepareBayesianCondition } from "@/lib/negotiation/experiment";
 import type {
+  BayesianAudit,
+  BayesianCondition,
+  CompetingQuote,
   CurrentRoundEvidence,
   EuTableRow,
   GameParams,
   MarketEstimate,
   NegotiationDecision,
+  StructuredCarrierHistory,
 } from "@/lib/negotiation/types";
 import { mastra } from "@/mastra";
+
+type FrozenCarrierMemory = {
+  semanticProfile: string;
+  structuredHistory: StructuredCarrierHistory[];
+};
+
+export type ConstructedNegotiationTurn = {
+  marketEstimate: MarketEstimate | null;
+  gameParams: GameParams | null;
+  decision: NegotiationDecision;
+  euTable: EuTableRow[];
+  draftSubject: string | null;
+  draftBody: string | null;
+  draftOpening: string | null;
+  draftClosing: string | null;
+};
+
+// Shared constructor/solver entry point for both live replies and manual
+// dissertation observations. It runs the registered Mastra workflow but performs
+// no persistence and never sends an email.
+export async function constructNegotiationTurn(args: {
+  carrier: Carrier;
+  shipment: Shipment;
+  condition: BayesianCondition;
+  memory: FrozenCarrierMemory;
+  competingQuotes: CompetingQuote[];
+  carrierQuote: number;
+  currentRoundEvidence: CurrentRoundEvidence;
+  previousBayesianAudit?: BayesianAudit;
+  round: number;
+}): Promise<ConstructedNegotiationTurn | null> {
+  const { carrier, shipment } = args;
+  const settings = await getSettings();
+  const policy = prepareBayesianCondition(
+    args.condition,
+    args.memory,
+    shipment.matchedCaseSnapshot?.negotiationConfig,
+  );
+  const frozenShipment = shipment.matchedCaseSnapshot?.shipment;
+  const marketSnapshot =
+    shipment.matchedCaseSnapshot?.market ??
+    manualMarketEstimateFromShipment(shipment);
+
+  const run = await mastra.getWorkflow("negotiationWorkflow").createRun();
+  const result = await run.start({
+    inputData: {
+      carrier: {
+        id: carrier.id,
+        name: carrier.name,
+        contactName: carrier.contactName,
+      },
+      shipment: {
+        origin: frozenShipment?.origin ?? shipment.origin,
+        destination: frozenShipment?.destination ?? shipment.destination,
+        weightKg: frozenShipment?.weightKg ?? shipment.weightKg,
+        pickupDate: frozenShipment?.pickupDate ?? shipment.pickupDate,
+        requiredMaxTransitDays:
+          frozenShipment?.requiredMaxTransitDays ??
+          shipment.requiredMaxTransitDays,
+      },
+      condition: policy.condition,
+      profile: policy.profile,
+      history: policy.history,
+      competingQuotes: args.competingQuotes,
+      carrierQuote: args.carrierQuote,
+      currentRoundEvidence: {
+        ...args.currentRoundEvidence,
+        currentQuote: args.carrierQuote,
+      },
+      ...(args.previousBayesianAudit
+        ? { previousBayesianAudit: args.previousBayesianAudit }
+        : {}),
+      round: args.round,
+      writingStyle: settings.writingStyle,
+      signOffName: settings.signOffName,
+      hasAlternative: args.competingQuotes.length > 0,
+      memoryConfidenceOverride: policy.memoryConfidenceOverride,
+      negotiationConfig: policy.negotiationConfig,
+      ...(shipment.matchedCaseSnapshot
+        ? { commercialSnapshot: shipment.matchedCaseSnapshot.commercial }
+        : {}),
+      ...(marketSnapshot ? { marketSnapshot } : {}),
+    },
+  });
+
+  if (result.status !== "success") return null;
+  const ctx = result.result;
+  const decision = ctx.decision as NegotiationDecision | undefined;
+  const gameParams = ctx.gameParams as GameParams | undefined;
+  const marketEstimate = ctx.marketEstimate as MarketEstimate | undefined;
+  const euTable = (ctx.euTable ?? []) as EuTableRow[];
+  if (!decision) return null;
+
+  let draftSubject: string | null = null;
+  let draftBody: string | null = null;
+  if (decision.action === "accept" || decision.action === "counteroffer") {
+    const rendered = renderNegotiationEmail({
+      shipment,
+      carrier,
+      decision,
+      opening: ctx.draftOpening,
+      closing: ctx.draftClosing,
+      currency: marketEstimate?.currency ?? "GBP",
+      signOffName: settings.signOffName,
+    });
+    draftSubject = rendered.subject;
+    draftBody = rendered.text;
+  }
+
+  return {
+    marketEstimate: marketEstimate ?? null,
+    gameParams: gameParams ?? null,
+    decision,
+    euTable,
+    draftSubject,
+    draftBody,
+    draftOpening: ctx.draftOpening ?? null,
+    draftClosing: ctx.draftClosing ?? null,
+  };
+}
 
 // Runs one negotiation turn for an outreach: gathers the carrier's memory,
 // structured history and the real competing quotes, runs the negotiation workflow
@@ -74,10 +199,6 @@ export async function runNegotiationTurn(
   const frozenCarrier = shipment.matchedCaseSnapshot?.carriers.find(
     (entry) => entry.carrierId === carrier.id,
   );
-  const marketSnapshot =
-    shipment.matchedCaseSnapshot?.market ??
-    manualMarketEstimateFromShipment(shipment);
-
   const [previousRound] = await db
     .select({
       round: negotiationRounds.round,
@@ -101,7 +222,7 @@ export async function runNegotiationTurn(
       transitDays: outreach.transitDays,
     });
 
-  const [frozenOrLiveMemory, settings, competingQuotes] = await Promise.all([
+  const [frozenOrLiveMemory, competingQuotes] = await Promise.all([
     outreach.condition === "full_memory"
       ? frozenCarrier
         ? Promise.resolve({
@@ -116,7 +237,6 @@ export async function runNegotiationTurn(
             structuredHistory: history,
           }))
       : Promise.resolve({ semanticProfile: "", structuredHistory: [] }),
-    getSettings(),
     getCompetingQuotes(
       {
         experimentalRunId: outreach.experimentalRunId,
@@ -125,78 +245,18 @@ export async function runNegotiationTurn(
       carrier.id,
     ),
   ]);
-  const policy = prepareBayesianCondition(
-    outreach.condition,
-    frozenOrLiveMemory,
-    shipment.matchedCaseSnapshot?.negotiationConfig,
-  );
-  const frozenShipment = shipment.matchedCaseSnapshot?.shipment;
-
-  const run = await mastra.getWorkflow("negotiationWorkflow").createRun();
-  const result = await run.start({
-    inputData: {
-      carrier: {
-        id: carrier.id,
-        name: carrier.name,
-        contactName: carrier.contactName,
-      },
-      shipment: {
-        origin: frozenShipment?.origin ?? shipment.origin,
-        destination: frozenShipment?.destination ?? shipment.destination,
-        weightKg: frozenShipment?.weightKg ?? shipment.weightKg,
-        pickupDate: frozenShipment?.pickupDate ?? shipment.pickupDate,
-        requiredMaxTransitDays:
-          frozenShipment?.requiredMaxTransitDays ??
-          shipment.requiredMaxTransitDays,
-      },
-      condition: policy.condition,
-      profile: policy.profile,
-      history: policy.history,
-      competingQuotes,
-      carrierQuote,
-      currentRoundEvidence: {
-        ...currentRoundEvidence,
-        currentQuote: carrierQuote,
-      },
-      ...(previousBayesianAudit ? { previousBayesianAudit } : {}),
-      round,
-      writingStyle: settings.writingStyle,
-      signOffName: settings.signOffName,
-      hasAlternative: competingQuotes.length > 0,
-      memoryConfidenceOverride: policy.memoryConfidenceOverride,
-      negotiationConfig: policy.negotiationConfig,
-      ...(shipment.matchedCaseSnapshot
-        ? { commercialSnapshot: shipment.matchedCaseSnapshot.commercial }
-        : {}),
-      ...(marketSnapshot ? { marketSnapshot } : {}),
-    },
+  const constructed = await constructNegotiationTurn({
+    carrier,
+    shipment,
+    condition: outreach.condition,
+    memory: frozenOrLiveMemory,
+    competingQuotes,
+    carrierQuote,
+    currentRoundEvidence,
+    previousBayesianAudit,
+    round,
   });
-
-  if (result.status !== "success") return null;
-  const ctx = result.result;
-  const decision = ctx.decision as NegotiationDecision | undefined;
-  const gameParams = ctx.gameParams as GameParams | undefined;
-  const marketEstimate = ctx.marketEstimate as MarketEstimate | undefined;
-  const euTable = (ctx.euTable ?? []) as EuTableRow[];
-  if (!decision) return null;
-
-  // Render the draft email for accept/counter (deterministic rate line; the agent
-  // only supplied opening/closing prose).
-  let draftSubject: string | null = null;
-  let draftBody: string | null = null;
-  if (decision.action === "accept" || decision.action === "counteroffer") {
-    const rendered = renderNegotiationEmail({
-      shipment,
-      carrier,
-      decision,
-      opening: ctx.draftOpening,
-      closing: ctx.draftClosing,
-      currency: marketEstimate?.currency ?? "GBP",
-      signOffName: settings.signOffName,
-    });
-    draftSubject = rendered.subject;
-    draftBody = rendered.text;
-  }
+  if (!constructed) return null;
 
   // A carrier reply that lands while an earlier decision is still awaiting approval
   // supersedes it — only the latest turn is actionable.
@@ -217,19 +277,19 @@ export async function runNegotiationTurn(
       condition: outreach.condition,
       round,
       carrierQuote: String(carrierQuote),
-      marketEstimate: marketEstimate ?? null,
-      gameParams: gameParams ?? null,
-      decision,
-      euTable,
-      draftSubject,
-      draftBody,
-      draftOpening: ctx.draftOpening ?? null,
-      draftClosing: ctx.draftClosing ?? null,
+      marketEstimate: constructed.marketEstimate,
+      gameParams: constructed.gameParams,
+      decision: constructed.decision,
+      euTable: constructed.euTable,
+      draftSubject: constructed.draftSubject,
+      draftBody: constructed.draftBody,
+      draftOpening: constructed.draftOpening,
+      draftClosing: constructed.draftClosing,
       status: "pending",
     })
     .returning({ id: negotiationRounds.id });
 
-  return { roundId: row.id, action: decision.action };
+  return { roundId: row.id, action: constructed.decision.action };
 }
 
 function createFallbackEvidence(args: {

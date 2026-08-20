@@ -41,6 +41,11 @@ export const experimentalRunStatus = pgEnum("experimental_run_status", [
   "completed",
 ]);
 
+export const experimentalResponseIntent = pgEnum(
+  "experimental_response_intent",
+  ["quote", "accept", "decline", "no_response"],
+);
+
 export const shipments = pgTable("shipments", {
   id: uuid("id").primaryKey().defaultRandom(),
   origin: text("origin").notNull(),
@@ -106,6 +111,8 @@ export const experimentalRuns = pgTable(
       .references(() => shipments.id, { onDelete: "cascade" }),
     condition: experimentalCondition("condition").notNull(),
     status: experimentalRunStatus("status").notNull().default("not_started"),
+    // The manually selected bilateral carrier. Retained on rejected/expired runs
+    // as well as agreements so matched-condition exports identify the counterpart.
     resultCarrierId: uuid("result_carrier_id").references(() => carriers.id, {
       onDelete: "set null",
     }),
@@ -135,6 +142,39 @@ export const negotiationRoundStatus = pgEnum("negotiation_round_status", [
   "rejected",
   "superseded",
 ]);
+
+// Manual dissertation observations are intentionally separate from Resend
+// outreach. A quote can carry the same game, decision, and expected-utility audit
+// as a live round, while non-quote responses only record the observed outcome.
+export const experimentalRunResponses = pgTable(
+  "experimental_run_responses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    experimentalRunId: uuid("experimental_run_id")
+      .notNull()
+      .references(() => experimentalRuns.id, { onDelete: "cascade" }),
+    sequence: integer("sequence").notNull(),
+    negotiationRound: integer("negotiation_round"),
+    intent: experimentalResponseIntent("intent").notNull(),
+    quotedRate: numeric("quoted_rate"),
+    currency: text("currency"),
+    transitDays: integer("transit_days"),
+    responseLatencyMinutes: numeric("response_latency_minutes"),
+    notes: text("notes"),
+    marketEstimate: jsonb("market_estimate").$type<MarketEstimate>(),
+    gameParams: jsonb("game_params").$type<GameParams>(),
+    decision: jsonb("decision").$type<NegotiationDecision>(),
+    euTable: jsonb("eu_table").$type<EuTableRow[]>(),
+    decisionStatus: negotiationRoundStatus("decision_status"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("experimental_responses_run_sequence_idx").on(
+      table.experimentalRunId,
+      table.sequence,
+    ),
+  ],
+);
 
 // One row per rate-request email sent to a carrier for a shipment.
 export const carrierOutreach = pgTable("carrier_outreach", {
@@ -277,6 +317,10 @@ export type CarrierOutreach = typeof carrierOutreach.$inferSelect;
 export type NewCarrierOutreach = typeof carrierOutreach.$inferInsert;
 export type ExperimentalRun = typeof experimentalRuns.$inferSelect;
 export type NewExperimentalRun = typeof experimentalRuns.$inferInsert;
+export type ExperimentalRunResponse =
+  typeof experimentalRunResponses.$inferSelect;
+export type NewExperimentalRunResponse =
+  typeof experimentalRunResponses.$inferInsert;
 export type OutreachMessage = typeof outreachMessages.$inferSelect;
 export type NewOutreachMessage = typeof outreachMessages.$inferInsert;
 export type NegotiationRound = typeof negotiationRounds.$inferSelect;

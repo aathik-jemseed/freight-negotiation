@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, inArray } from "drizzle-orm";
 import { ArrowLeftIcon, DownloadIcon } from "lucide-react";
 
 import { db } from "@/db";
 import {
   carrierOutreach,
   carriers,
+  experimentalRunResponses,
+  experimentalRuns,
   negotiationRounds,
   outreachMessages,
   shipments,
@@ -27,8 +29,12 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { ContactCarriersButton } from "@/components/shipments/contact-carriers-button";
 import { CarrierEmailThread } from "@/components/shipments/carrier-email-thread";
+import {
+  ManualExperimentRunner,
+  StartExperimentalRunForm,
+  type ManualRunData,
+} from "@/components/shipments/manual-experiment-runner";
 import { ShipmentFormDialog } from "@/components/shipments/request-shipment-dialog";
 import { formatDate } from "@/lib/format";
 import { ensureExperimentalRuns } from "@/lib/experiments";
@@ -106,6 +112,37 @@ export default async function ShipmentDetailPage({
   if (!shipment) notFound();
 
   const runs = await ensureExperimentalRuns(shipment);
+
+  const carrierCandidates = shipment.matchedCaseSnapshot
+    ? await db
+        .select()
+        .from(carriers)
+        .where(
+          inArray(
+            carriers.id,
+            shipment.matchedCaseSnapshot.carriers.map((carrier) => carrier.carrierId),
+          ),
+        )
+    : await db
+        .select()
+        .from(carriers)
+        .where(eq(carriers.status, "active"))
+        .orderBy(asc(carriers.createdAt));
+  const candidateById = new Map(
+    carrierCandidates.map((carrier) => [carrier.id, carrier]),
+  );
+  const orderedCarrierCandidates = shipment.matchedCaseSnapshot
+    ? shipment.matchedCaseSnapshot.carriers
+        .map((carrier) => candidateById.get(carrier.carrierId))
+        .filter((carrier): carrier is (typeof carrierCandidates)[number] =>
+          Boolean(carrier),
+        )
+    : carrierCandidates;
+  const matchedCarrierId =
+    runs.find(
+      (run) =>
+        run.condition !== "incumbent_baseline" && run.resultCarrierId != null,
+    )?.resultCarrierId ?? null;
 
   const marketEvidence =
     manualMarketEstimateFromShipment(shipment) ??
@@ -189,6 +226,61 @@ export default async function ShipmentDetailPage({
   for (const r of negotiationRows) {
     latestRoundByOutreach.set(r.outreachId, r);
   }
+
+  const manualResponseRows = await db
+    .select({ response: experimentalRunResponses })
+    .from(experimentalRunResponses)
+    .innerJoin(
+      experimentalRuns,
+      eq(experimentalRunResponses.experimentalRunId, experimentalRuns.id),
+    )
+    .where(eq(experimentalRuns.shipmentId, shipment.id))
+    .orderBy(
+      asc(experimentalRunResponses.experimentalRunId),
+      asc(experimentalRunResponses.sequence),
+    );
+  const responsesByRun = new Map<
+    string,
+    (typeof manualResponseRows)[number]["response"][]
+  >();
+  for (const { response } of manualResponseRows) {
+    const responses = responsesByRun.get(response.experimentalRunId);
+    if (responses) responses.push(response);
+    else responsesByRun.set(response.experimentalRunId, [response]);
+  }
+  const manualRuns: ManualRunData[] = runs
+    .filter(
+      (run): run is typeof run & { condition: BayesianCondition } =>
+        run.condition !== "incumbent_baseline" &&
+        run.status !== "not_started" &&
+        run.resultCarrierId != null,
+    )
+    .map((run) => ({
+      id: run.id,
+      condition: run.condition,
+      status: run.status,
+      resultOutcome: run.resultOutcome,
+      carrierName: candidateById.get(run.resultCarrierId!)?.name ?? "Unknown carrier",
+      startedAt: run.startedAt?.toISOString() ?? null,
+      completedAt: run.completedAt?.toISOString() ?? null,
+      responses: (responsesByRun.get(run.id) ?? []).map((response) => ({
+        id: response.id,
+        sequence: response.sequence,
+        negotiationRound: response.negotiationRound,
+        intent: response.intent,
+        quotedRate: response.quotedRate,
+        currency: response.currency,
+        transitDays: response.transitDays,
+        responseLatencyMinutes: response.responseLatencyMinutes,
+        notes: response.notes,
+        marketEstimate: response.marketEstimate,
+        gameParams: response.gameParams,
+        decision: response.decision,
+        euTable: response.euTable,
+        decisionStatus: response.decisionStatus,
+        createdAt: response.createdAt.toISOString(),
+      })),
+    }));
 
   return (
     <div className="space-y-6">
@@ -333,8 +425,14 @@ export default async function ShipmentDetailPage({
                       ? Number(shipment.incumbentCompanyFinalRate)
                       : null
                   }
-                  hasManualMarketEvidence={hasManualMarketEvidence}
-                />
+                   hasManualMarketEvidence={hasManualMarketEvidence}
+                   carriers={orderedCarrierCandidates.map((carrier) => ({
+                     id: carrier.id,
+                     name: carrier.name,
+                     email: carrier.email,
+                   }))}
+                   matchedCarrierId={matchedCarrierId}
+                 />
               ))}
           </div>
         </CardContent>
@@ -342,15 +440,33 @@ export default async function ShipmentDetailPage({
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Bayesian run outreach</CardTitle>
+          <CardTitle className="text-base">Manual experimental runner</CardTitle>
+          <p className="max-w-3xl text-sm text-muted-foreground">
+            Record observed carrier responses without sending email. Quotes run the
+            same game constructor and deterministic solver as live replies, then
+            pause for researcher approval.
+          </p>
+        </CardHeader>
+        <CardContent>
+          <ManualExperimentRunner
+            runs={manualRuns}
+            defaultCurrency={marketEvidence.currency}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Live Resend outreach</CardTitle>
+          <p className="text-sm text-muted-foreground">
+            Operational email history is shown separately and is never created by
+            the manual experimental runner.
+          </p>
         </CardHeader>
         <CardContent>
           {outreach.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No carriers contacted yet.
-              {hasManualMarketEvidence
-                ? " Start either Bayesian condition above."
-                : " Add manual market evidence before starting a run."}
+              No live carrier emails have been sent for this shipment.
             </p>
           ) : (
             <ul className="divide-y">
@@ -453,12 +569,16 @@ function ExperimentalRunRow({
   currency,
   incumbentRate,
   hasManualMarketEvidence,
+  carriers,
+  matchedCarrierId,
 }: {
   run: ExperimentalRun;
   shipmentId: string;
   currency: string;
   incumbentRate: number | null;
   hasManualMarketEvidence: boolean;
+  carriers: Array<{ id: string; name: string; email: string }>;
+  matchedCarrierId: string | null;
 }) {
   const isBayesian = run.condition !== "incumbent_baseline";
   const finalRate = run.finalRate == null ? null : Number(run.finalRate);
@@ -512,9 +632,11 @@ function ExperimentalRunRow({
         )}
         {isBayesian && run.status === "not_started" ? (
           hasManualMarketEvidence ? (
-            <ContactCarriersButton
+            <StartExperimentalRunForm
               shipmentId={shipmentId}
               condition={run.condition as BayesianCondition}
+              carriers={carriers}
+              matchedCarrierId={matchedCarrierId}
             />
           ) : (
             <span className="text-xs text-muted-foreground">

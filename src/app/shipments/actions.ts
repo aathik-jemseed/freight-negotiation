@@ -338,8 +338,17 @@ export async function contactCarriers(
 
 async function getOrCreateMatchedCaseSnapshot(
   shipment: Shipment,
+  manualSelectedCarrierId?: string,
 ): Promise<{ snapshot: MatchedCaseSnapshot } | { error: string }> {
   if (shipment.matchedCaseSnapshot) {
+    if (
+      manualSelectedCarrierId &&
+      !shipment.matchedCaseSnapshot.carriers.some(
+        (carrier) => carrier.carrierId === manualSelectedCarrierId,
+      )
+    ) {
+      return { error: "Select a carrier from the frozen matched carrier set" };
+    }
     return { snapshot: shipment.matchedCaseSnapshot };
   }
 
@@ -357,8 +366,24 @@ async function getOrCreateMatchedCaseSnapshot(
     .where(eq(carriers.status, "active"))
     .orderBy(asc(carriers.createdAt));
   if (active.length === 0) return { error: "No active carriers to contact" };
+  if (
+    manualSelectedCarrierId &&
+    !active.some((carrier) => carrier.id === manualSelectedCarrierId)
+  ) {
+    return { error: "Selected carrier is not active" };
+  }
 
-  const { chosen, profiles, rationale } = await selectCarriers(shipment, active);
+  let chosen: Carrier[];
+  let profiles: Map<string, string>;
+  let rationale: Map<string, Rationale>;
+  if (manualSelectedCarrierId) {
+    chosen = active;
+    profiles = new Map();
+    rationale = new Map();
+    await loadProfiles(active, profiles);
+  } else {
+    ({ chosen, profiles, rationale } = await selectCarriers(shipment, active));
+  }
   const histories = await Promise.all(
     chosen.map((carrier) => loadStructuredCarrierHistory(carrier.id)),
   );
@@ -401,6 +426,27 @@ async function getOrCreateMatchedCaseSnapshot(
     .where(eq(shipments.id, shipment.id))
     .limit(1);
   return { snapshot: frozen?.matchedCaseSnapshot ?? snapshot };
+}
+
+// Narrow server-action boundary used by the manual runner. Reloading the shipment
+// here keeps the internal snapshot helper from becoming a remotely callable action
+// that accepts a caller-supplied Shipment object.
+export async function freezeMatchedCaseForManualRun(
+  shipmentId: string,
+  selectedCarrierId: string,
+) {
+  const ids = z
+    .object({ shipmentId: z.uuid(), selectedCarrierId: z.uuid() })
+    .safeParse({ shipmentId, selectedCarrierId });
+  if (!ids.success) return { error: "Invalid matched-case selection" };
+
+  const [shipment] = await db
+    .select()
+    .from(shipments)
+    .where(eq(shipments.id, ids.data.shipmentId))
+    .limit(1);
+  if (!shipment) return { error: "Shipment not found" };
+  return getOrCreateMatchedCaseSnapshot(shipment, ids.data.selectedCarrierId);
 }
 
 type Rationale = { benefit: string; downside: string };

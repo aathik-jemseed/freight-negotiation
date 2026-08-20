@@ -36,6 +36,10 @@ import {
   approveNegotiationDecision,
   rejectNegotiationDecision,
 } from "@/app/shipments/actions";
+import {
+  approveExperimentalDecision,
+  rejectExperimentalDecision,
+} from "@/app/shipments/experiment-actions";
 
 export type NegotiationCardData = {
   id: string;
@@ -69,7 +73,13 @@ const statusBadge: Record<
   superseded: "outline",
 };
 
-export function NegotiationCard({ round }: { round: NegotiationCardData }) {
+export function NegotiationCard({
+  round,
+  mode = "live",
+}: {
+  round: NegotiationCardData;
+  mode?: "live" | "manual";
+}) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const d = round.decision;
@@ -87,14 +97,28 @@ export function NegotiationCard({ round }: { round: NegotiationCardData }) {
     startTransition(async () => {
       const edited = Number(rate);
       const editedRate =
-        Number.isFinite(edited) && edited !== d?.proposedRate ? edited : undefined;
-      const res = await approveNegotiationDecision(round.id, { editedRate });
+        isEmail &&
+        rate.trim() !== "" &&
+        Number.isFinite(edited) &&
+        edited !== d?.proposedRate
+          ? edited
+          : undefined;
+      const res =
+        mode === "manual"
+          ? await approveExperimentalDecision(round.id, { editedRate })
+          : await approveNegotiationDecision(round.id, { editedRate });
       if (res?.error) {
         toast.error(res.error);
         return;
       }
       toast.success(
-        res.action === "accept" ? "Accepted and booked" : "Counteroffer sent",
+        mode === "manual"
+          ? res.action === "counteroffer"
+            ? "System offer approved"
+            : "Decision approved and run closed"
+          : res.action === "accept"
+            ? "Accepted and booked"
+            : "Counteroffer sent",
       );
       router.refresh();
     });
@@ -102,7 +126,10 @@ export function NegotiationCard({ round }: { round: NegotiationCardData }) {
 
   function reject() {
     startTransition(async () => {
-      const res = await rejectNegotiationDecision(round.id);
+      const res =
+        mode === "manual"
+          ? await rejectExperimentalDecision(round.id)
+          : await rejectNegotiationDecision(round.id);
       if (res?.error) {
         toast.error(res.error);
         return;
@@ -154,7 +181,7 @@ export function NegotiationCard({ round }: { round: NegotiationCardData }) {
 
       <Why round={round} currency={currency} />
 
-      {isEmail && round.draftBody ? (
+      {mode === "live" && isEmail && round.draftBody ? (
         <Collapsible className="mt-1">
           <CollapsibleTrigger asChild>
             <Button
@@ -195,7 +222,13 @@ export function NegotiationCard({ round }: { round: NegotiationCardData }) {
               </div>
               <Button size="sm" onClick={approve} disabled={isPending}>
                 <CheckIcon />
-                {d.action === "accept" ? "Approve & book" : "Approve & send"}
+                 {mode === "manual"
+                   ? d.action === "accept"
+                     ? "Approve & close"
+                     : "Approve offer"
+                   : d.action === "accept"
+                     ? "Approve & book"
+                     : "Approve & send"}
               </Button>
               <Button
                 size="sm"
@@ -211,11 +244,11 @@ export function NegotiationCard({ round }: { round: NegotiationCardData }) {
             <Button
               size="sm"
               variant="outline"
-              onClick={reject}
+              onClick={mode === "manual" ? approve : reject}
               disabled={isPending}
             >
-              <XIcon />
-              Close negotiation
+              {mode === "live" ? <XIcon /> : <CheckIcon />}
+              {mode === "manual" ? "Approve & close" : "Close negotiation"}
             </Button>
           )}
         </div>

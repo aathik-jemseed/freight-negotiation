@@ -12,6 +12,12 @@ import {
 } from "../src/lib/negotiation/solver";
 import { prepareBayesianCondition } from "../src/lib/negotiation/experiment";
 import {
+  buildManualRoundEvidence,
+  lastApprovedSystemOffer,
+  terminalOutcomeForApprovedDecision,
+  terminalOutcomeForCarrierResponse,
+} from "../src/lib/negotiation/manual-experiment";
+import {
   constructBayesianAudit,
   deriveMarketPrior,
 } from "../src/lib/negotiation/bayesian";
@@ -448,6 +454,58 @@ check(
   fullMemoryPolicy.mayWritePersistentMemory,
   true,
   0,
+);
+
+// ---- Manual experimental runner -------------------------------------------
+console.log("\nManual experimental runner state rules:");
+const manualEvidence = buildManualRoundEvidence({
+  currentQuote: 1300,
+  previousQuote: 1420,
+  notes: "valid for 24 hours",
+  transitDays: 3,
+  responseLatencyMinutes: 95,
+});
+check("manual quote concession", manualEvidence.concessionFromPreviousQuote, 120, 0);
+check(
+  "manual quote concession percentage",
+  manualEvidence.concessionPctFromPreviousQuote,
+  120 / 1420,
+  1e-12,
+);
+check("manual response latency retained", manualEvidence.responseLatencyMinutes, 95, 0);
+check("carrier decline closes rejected", terminalOutcomeForCarrierResponse("decline"), "rejected");
+check("carrier no-response closes expired", terminalOutcomeForCarrierResponse("no_response"), "expired");
+check("counteroffer remains in progress", terminalOutcomeForApprovedDecision("counteroffer"), null);
+check("terminal solver rejection closes rejected", terminalOutcomeForApprovedDecision("reject"), "rejected");
+check("terminal escalation closes expired", terminalOutcomeForApprovedDecision("escalate"), "expired");
+check(
+  "carrier accept uses latest approved system counteroffer",
+  lastApprovedSystemOffer([
+    {
+      decisionStatus: "approved",
+      decision: { ...r1.decision, action: "counteroffer", proposedRate: 1240 },
+    },
+    {
+      decisionStatus: "rejected",
+      decision: { ...r1.decision, action: "counteroffer", proposedRate: 1260 },
+    },
+    {
+      decisionStatus: "approved",
+      decision: { ...r1.decision, action: "counteroffer", proposedRate: 1280 },
+    },
+  ]),
+  1280,
+  0,
+);
+check(
+  "pending system offers cannot be accepted",
+  lastApprovedSystemOffer([
+    {
+      decisionStatus: "pending",
+      decision: { ...r1.decision, action: "counteroffer", proposedRate: 1280 },
+    },
+  ]),
+  null,
 );
 
 console.log(`\n${failures === 0 ? "ALL PASS" : `${failures} FAILURE(S)`}`);
