@@ -15,7 +15,11 @@ import {
   shipments,
 } from "@/db/schema";
 import type { Carrier, NegotiationRound, Shipment } from "@/db/schema";
-import { shipmentSchema } from "@/lib/validations/shipment";
+import {
+  parseUtcObservation,
+  shipmentSchema,
+  type ShipmentInput,
+} from "@/lib/validations/shipment";
 import { resend } from "@/lib/resend";
 import { renderRateRequestEmail } from "@/lib/email/rate-request";
 import { renderNegotiationEmail } from "@/lib/email/negotiation-reply";
@@ -31,18 +35,98 @@ export async function createShipment(input: unknown) {
     return { error: "Invalid shipment data" };
   }
 
-  const { origin, destination, weightKg, pickupDate, status } = parsed.data;
-
-  await db.insert(shipments).values({
-    origin,
-    destination,
-    weightKg,
-    pickupDate,
-    status,
-  });
+  await db.insert(shipments).values(shipmentValues(parsed.data));
 
   revalidatePath("/");
   return { ok: true };
+}
+
+export async function updateShipment(id: string, input: unknown) {
+  const parsed = shipmentSchema.safeParse(input);
+  if (!parsed.success) {
+    return { error: "Invalid shipment data" };
+  }
+
+  const [current] = await db
+    .select()
+    .from(shipments)
+    .where(eq(shipments.id, id))
+    .limit(1);
+  if (!current) return { error: "Shipment not found" };
+
+  const [existingOutreach] = await db
+    .select({ id: carrierOutreach.id })
+    .from(carrierOutreach)
+    .where(eq(carrierOutreach.shipmentId, id))
+    .limit(1);
+
+  const values = shipmentValues(parsed.data);
+  if (existingOutreach && !sameMatchedCase(current, values)) {
+    return {
+      error: "Shipment and market evidence are locked after outreach starts",
+    };
+  }
+
+  await db.update(shipments).set(values).where(eq(shipments.id, id));
+
+  revalidatePath("/");
+  revalidatePath(`/shipments/${id}`);
+  return { ok: true };
+}
+
+function shipmentValues(data: ShipmentInput) {
+  const hasMarketSnapshot =
+    data.marketLowRate != null &&
+    data.marketMidpoint != null &&
+    data.marketHighRate != null &&
+    data.marketSource !== "" &&
+    data.marketObservedAt !== "";
+
+  return {
+    origin: data.origin,
+    destination: data.destination,
+    weightKg: data.weightKg,
+    pickupDate: data.pickupDate,
+    marketLowRate: hasMarketSnapshot ? String(data.marketLowRate) : null,
+    marketMidpoint: hasMarketSnapshot ? String(data.marketMidpoint) : null,
+    marketHighRate: hasMarketSnapshot ? String(data.marketHighRate) : null,
+    marketCurrency: hasMarketSnapshot ? data.marketCurrency : null,
+    marketSource: hasMarketSnapshot ? data.marketSource : null,
+    marketObservedAt: hasMarketSnapshot
+      ? parseUtcObservation(data.marketObservedAt)
+      : null,
+    incumbentCompanyFinalRate:
+      data.incumbentCompanyFinalRate != null
+        ? String(data.incumbentCompanyFinalRate)
+        : null,
+    incumbentOutcomeNotes: data.incumbentOutcomeNotes || null,
+    status: data.status,
+  };
+}
+
+function sameMatchedCase(
+  current: Shipment,
+  next: ReturnType<typeof shipmentValues>,
+): boolean {
+  return (
+    current.origin === next.origin &&
+    current.destination === next.destination &&
+    current.weightKg === next.weightKg &&
+    current.pickupDate === next.pickupDate &&
+    nullableNumber(current.marketLowRate) === nullableNumber(next.marketLowRate) &&
+    nullableNumber(current.marketMidpoint) ===
+      nullableNumber(next.marketMidpoint) &&
+    nullableNumber(current.marketHighRate) ===
+      nullableNumber(next.marketHighRate) &&
+    current.marketCurrency === next.marketCurrency &&
+    current.marketSource === next.marketSource &&
+    (current.marketObservedAt?.getTime() ?? null) ===
+      (next.marketObservedAt?.getTime() ?? null)
+  );
+}
+
+function nullableNumber(value: string | null): number | null {
+  return value == null ? null : Number(value);
 }
 
 export async function deleteShipment(id: string) {
@@ -516,7 +600,7 @@ async function bookOutreach(
   const concessionPct =
     totalConcession != null && openingRate ? totalConcession / openingRate : null;
   const marketEvidenceUsed = rounds.some(
-    (r) => r.decision?.action === "counteroffer",
+    (r) => r.marketEstimate?.evidenceType === "manual_portal",
   );
 
   await db.insert(carrierNegotiationOutcomes).values({

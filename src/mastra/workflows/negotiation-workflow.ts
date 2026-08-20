@@ -1,10 +1,13 @@
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
 
-import { estimateMarketRate } from "../tools/market-rate-tool";
 import { deriveCommercialContext } from "../../lib/negotiation/limits";
+import { resolveMarketEstimate } from "../../lib/negotiation/market-estimate";
 import { buildCandidateRates, selectAction } from "../../lib/negotiation/solver";
-import type { GameParams } from "../../lib/negotiation/types";
+import type {
+  GameParams,
+  MarketEstimate,
+} from "../../lib/negotiation/types";
 
 // ---------------------------------------------------------------------------
 // Negotiation workflow — the decision engine (diagram boxes 2-4: Game
@@ -20,6 +23,9 @@ const marketSchema = z.object({
   mid: z.number(),
   high: z.number(),
   currency: z.string(),
+  evidenceType: z.enum(["manual_portal", "demo_heuristic"]),
+  source: z.string(),
+  observedAt: z.string().nullable(),
   basis: z.string(),
 });
 
@@ -129,6 +135,7 @@ const contextSchema = z.object({
   writingStyle: z.string(),
   signOffName: z.string(),
   hasAlternative: z.boolean(),
+  marketSnapshot: marketSchema.optional(),
   // --- computed ---
   marketEstimate: marketSchema.optional(),
   commercial: commercialSchema.optional(),
@@ -151,11 +158,10 @@ const constructGame = createStep({
   outputSchema: contextSchema,
   execute: async ({ inputData, mastra }) => {
     const ctx = inputData as Context;
-    const marketEstimate = estimateMarketRate({
-      origin: ctx.shipment.origin,
-      destination: ctx.shipment.destination,
-      weightKg: ctx.shipment.weightKg,
-    });
+    const marketEstimate = resolveMarketEstimate(
+      ctx.shipment,
+      ctx.marketSnapshot,
+    );
     const commercial = deriveCommercialContext(
       marketEstimate,
       ctx.shipment.pickupDate,
@@ -268,7 +274,7 @@ export const negotiationWorkflow = createWorkflow({
 
 function buildGamePrompt(
   ctx: Context,
-  market: { low: number; mid: number; high: number; currency: string },
+  market: MarketEstimate,
   commercial: { customerRevenue: number; targetRate: number; maxRate: number },
   candidateRates: number[],
 ): string {
@@ -307,7 +313,8 @@ SHIPMENT:
 - Pickup: ${ctx.shipment.pickupDate}
 
 MARKET PICTURE Z(t):
-- Estimated market range: ${market.currency} ${market.low}–${market.high} (mid ${market.mid})
+- Market range: ${market.currency} ${market.low}–${market.high} (mid ${market.mid})
+- Evidence: ${market.basis}
 - Competing quotes (real, from other carriers on this shipment):
 ${competingText}
 

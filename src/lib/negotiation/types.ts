@@ -8,13 +8,16 @@ export type CarrierType = "flexible" | "marketAligned" | "capacityConstrained";
 // Probability mass over carrier types — should sum to ~1.
 export type TypeBelief = Record<CarrierType, number>;
 
-// The current market picture Z(t): an estimated all-in rate range for the lane.
+// The current market picture Z(t), including the evidence provenance retained in
+// each negotiation round for audit and matched-case replay.
 export type MarketEstimate = {
   low: number;
   mid: number;
   high: number;
   currency: string;
-  // Short human note on how the estimate was formed (e.g. "heuristic: lane+weight").
+  evidenceType: "manual_portal" | "demo_heuristic";
+  source: string;
+  observedAt: string | null;
   basis: string;
 };
 

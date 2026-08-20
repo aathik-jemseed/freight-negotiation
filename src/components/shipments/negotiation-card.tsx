@@ -138,6 +138,11 @@ export function NegotiationCard({ round }: { round: NegotiationCardData }) {
       </div>
 
       <p className="mt-1 text-xs text-muted-foreground">{d.reason}</p>
+      {round.marketEstimate ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Market evidence: {round.marketEstimate.basis}
+        </p>
+      ) : null}
 
       <Why round={round} currency={currency} />
 

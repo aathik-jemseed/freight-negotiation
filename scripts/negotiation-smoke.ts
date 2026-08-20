@@ -6,7 +6,13 @@
 // Round 2: carrier replies £1,300 -> must accept (EU £300 > counters and reject).
 
 import { selectAction } from "../src/lib/negotiation/solver";
+import {
+  estimateDemoMarketRate,
+  manualMarketEstimateFromShipment,
+  resolveMarketEstimate,
+} from "../src/lib/negotiation/market-estimate";
 import type { GameParams } from "../src/lib/negotiation/types";
+import { shipmentSchema } from "../src/lib/validations/shipment";
 
 // A pickup date far enough out that deadline pressure does not scale round cost,
 // matching the worked example's arithmetic (round cost = £5 * k).
@@ -91,6 +97,72 @@ printEu(r2.euTable);
 check("action", r2.decision.action, "accept");
 check("accepted rate", r2.decision.proposedRate, 1300);
 check("U_S accept £1,300", r2.euTable.find((r) => r.rate === 1300)?.uS, 300);
+
+// ---- Matched market evidence ----------------------------------------------
+console.log("\nManual market evidence:");
+const shipmentInput = {
+  origin: "Shanghai, China",
+  destination: "Rotterdam, Netherlands",
+  weightKg: "24000",
+  pickupDate: "2026-09-20",
+  status: "requested",
+  marketLowRate: "1180.50",
+  marketMidpoint: "1225",
+  marketHighRate: "1290.75",
+  marketCurrency: "usd",
+  marketSource: "Maersk",
+  marketObservedAt: "2026-08-20T10:30",
+  incumbentCompanyFinalRate: "1310",
+  incumbentOutcomeNotes: "Company baseline for this matched case",
+};
+check("complete portal snapshot accepted", shipmentSchema.safeParse(shipmentInput).success, true);
+check(
+  "inverted range rejected",
+  shipmentSchema.safeParse({ ...shipmentInput, marketLowRate: "1300" }).success,
+  false,
+);
+check(
+  "non-positive rate rejected",
+  shipmentSchema.safeParse({ ...shipmentInput, marketLowRate: "0" }).success,
+  false,
+);
+check(
+  "partial snapshot rejected",
+  shipmentSchema.safeParse({ ...shipmentInput, marketHighRate: "" }).success,
+  false,
+);
+
+const observedAt = new Date("2026-08-20T10:30:00.000Z");
+const shipmentLane = {
+  origin: shipmentInput.origin,
+  destination: shipmentInput.destination,
+  weightKg: 24000,
+};
+const manual = manualMarketEstimateFromShipment({
+  marketLowRate: "1180.50",
+  marketMidpoint: "1225",
+  marketHighRate: "1290.75",
+  marketCurrency: "USD",
+  marketSource: "Maersk",
+  marketObservedAt: observedAt,
+});
+check("manual low rate preserved", manual?.low, 1180.5, 0);
+check("manual midpoint preserved", manual?.mid, 1225, 0);
+check("manual high rate preserved", manual?.high, 1290.75, 0);
+check("manual evidence provenance", manual?.evidenceType, "manual_portal");
+check("manual source preserved", manual?.source, "Maersk");
+check("manual timestamp preserved", manual?.observedAt, observedAt.toISOString());
+
+if (manual) {
+  const resolved = resolveMarketEstimate(shipmentLane, manual);
+  check("stored snapshot reused unchanged", resolved, manual);
+}
+
+const fallbackA = estimateDemoMarketRate(shipmentLane);
+const fallbackB = estimateDemoMarketRate(shipmentLane);
+check("fallback provenance", fallbackA.evidenceType, "demo_heuristic");
+check("fallback is not portal evidence", fallbackA.observedAt, null);
+check("fallback is deterministic", fallbackA.mid, fallbackB.mid, 0);
 
 console.log(`\n${failures === 0 ? "ALL PASS" : `${failures} FAILURE(S)`}`);
 process.exit(failures === 0 ? 0 : 1);

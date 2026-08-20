@@ -26,7 +26,12 @@ import {
 } from "@/components/ui/card";
 import { ContactCarriersButton } from "@/components/shipments/contact-carriers-button";
 import { CarrierEmailThread } from "@/components/shipments/carrier-email-thread";
+import { ShipmentFormDialog } from "@/components/shipments/request-shipment-dialog";
 import { formatDate } from "@/lib/format";
+import {
+  estimateDemoMarketRate,
+  manualMarketEstimateFromShipment,
+} from "@/lib/negotiation/market-estimate";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -81,6 +86,12 @@ export default async function ShipmentDetailPage({
     .limit(1);
 
   if (!shipment) notFound();
+
+  const marketEvidence =
+    manualMarketEstimateFromShipment(shipment) ??
+    estimateDemoMarketRate(shipment);
+  const hasManualMarketEvidence =
+    marketEvidence.evidenceType === "manual_portal";
 
   const outreach = await db
     .select({
@@ -170,9 +181,15 @@ export default async function ShipmentDetailPage({
             {shipment.origin} → {shipment.destination}
             <Badge variant="outline">{shipment.status}</Badge>
           </CardTitle>
-          {shipment.status === "requested" ? (
-            <ContactCarriersButton shipmentId={shipment.id} />
-          ) : null}
+          <div className="flex flex-wrap justify-end gap-2">
+            <ShipmentFormDialog
+              shipment={shipment}
+              trigger={<Button variant="outline">Edit</Button>}
+            />
+            {shipment.status === "requested" ? (
+              <ContactCarriersButton shipmentId={shipment.id} />
+            ) : null}
+          </div>
         </CardHeader>
         <CardContent>
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
@@ -186,6 +203,65 @@ export default async function ShipmentDetailPage({
             <Field label="Status" value={shipment.status} />
             <Field label="Created" value={formatDate(shipment.createdAt)} />
           </dl>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-start justify-between gap-3">
+          <div className="space-y-1">
+            <CardTitle className="text-base">Matched evaluation evidence</CardTitle>
+            <p className="text-sm text-muted-foreground">
+              This shipment is one evaluation case. Its market snapshot is reused
+              for every negotiation round.
+            </p>
+          </div>
+          <Badge variant={hasManualMarketEvidence ? "secondary" : "outline"}>
+            {hasManualMarketEvidence
+              ? "Manual portal evidence"
+              : "Demo fallback"}
+          </Badge>
+        </CardHeader>
+        <CardContent>
+          <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+            <Field label="Market source" value={marketEvidence.source} />
+            <Field
+              label="Observed at"
+              value={
+                marketEvidence.observedAt
+                  ? formatUtcTimestamp(marketEvidence.observedAt)
+                  : "Not applicable to demo fallback"
+              }
+            />
+            <Field
+              label="Market range"
+              value={formatMarketRange(marketEvidence)}
+            />
+            <Field
+              label="Incumbent company final rate"
+              value={
+                shipment.incumbentCompanyFinalRate
+                  ? formatMoney(
+                      Number(shipment.incumbentCompanyFinalRate),
+                      marketEvidence.currency,
+                    )
+                  : "Not recorded"
+              }
+            />
+            <div className="col-span-2 space-y-1">
+              <dt className="text-sm text-muted-foreground">
+                Incumbent outcome notes
+              </dt>
+              <dd className="whitespace-pre-wrap text-sm font-medium">
+                {shipment.incumbentOutcomeNotes || "No notes recorded"}
+              </dd>
+            </div>
+          </dl>
+          {!hasManualMarketEvidence ? (
+            <p className="mt-4 text-sm text-muted-foreground">
+              No portal observation is stored. Negotiation uses the deterministic
+              lane-and-weight heuristic for demonstration only.
+            </p>
+          ) : null}
         </CardContent>
       </Card>
 
@@ -286,4 +362,32 @@ export default async function ShipmentDetailPage({
       </Card>
     </div>
   );
+}
+
+function formatUtcTimestamp(value: string): string {
+  return `${new Date(value).toLocaleString("en-GB", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: "UTC",
+  })} UTC`;
+}
+
+function formatMarketRange(market: {
+  low: number;
+  mid: number;
+  high: number;
+  currency: string;
+}): string {
+  return `${formatMoney(market.low, market.currency)} – ${formatMoney(
+    market.high,
+    market.currency,
+  )} (mid ${formatMoney(market.mid, market.currency)})`;
+}
+
+function formatMoney(value: number, currency: string): string {
+  return new Intl.NumberFormat("en-GB", {
+    style: "currency",
+    currency,
+    maximumFractionDigits: 2,
+  }).format(value);
 }

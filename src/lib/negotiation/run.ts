@@ -12,6 +12,7 @@ import { getCarrierMemory } from "@/lib/carrier-memory";
 import { getSettings } from "@/lib/settings";
 import { renderNegotiationEmail } from "@/lib/email/negotiation-reply";
 import { getCompetingQuotes } from "@/lib/negotiation/market";
+import { manualMarketEstimateFromShipment } from "@/lib/negotiation/market-estimate";
 import { NEGOTIATION_CONFIG } from "@/lib/negotiation/config";
 import type {
   EuTableRow,
@@ -57,6 +58,7 @@ export async function runNegotiationTurn(
 
   const carrierQuote = Number(outreach.quotedAmount);
   if (!Number.isFinite(carrierQuote)) return null;
+  const marketSnapshot = manualMarketEstimateFromShipment(shipment);
 
   // Round = prior recorded turns for this outreach + 1.
   const [{ value: priorRounds }] = await db
@@ -95,6 +97,7 @@ export async function runNegotiationTurn(
       writingStyle: settings.writingStyle,
       signOffName: settings.signOffName,
       hasAlternative: competingQuotes.length > 0,
+      ...(marketSnapshot ? { marketSnapshot } : {}),
     },
   });
 
