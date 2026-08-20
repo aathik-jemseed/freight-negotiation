@@ -8,6 +8,15 @@ export type CarrierType = "flexible" | "marketAligned" | "capacityConstrained";
 // Probability mass over carrier types — should sum to ~1.
 export type TypeBelief = Record<CarrierType, number>;
 
+// Named belief stages keep the Bayesian audit trail explicit even though each
+// stage has the same three-type probability shape.
+export type CarrierPrior = TypeBelief;
+export type MarketPrior = TypeBelief;
+export type PooledInitialBelief = TypeBelief;
+export type ObservationLikelihoods = TypeBelief;
+export type Posterior = TypeBelief;
+export type AcceptanceProbabilitiesByCarrierType = TypeBelief;
+
 // The current market picture Z(t), including the evidence provenance retained in
 // each negotiation round for audit and matched-case replay.
 export type MarketEstimate = {

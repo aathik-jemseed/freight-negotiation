@@ -13,7 +13,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",
-    "negotiation:smoke": "esbuild scripts/negotiation-smoke.ts --bundle --platform=node --format=esm | node --input-type=module"
+    "negotiation:smoke": "esbuild scripts/negotiation-smoke.ts --bundle --platform=node --format=esm | node --input-type=module",
+    "bayesian:smoke": "esbuild scripts/bayesian-smoke.ts --bundle --platform=node --format=esm | node --input-type=module"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.4.0",
