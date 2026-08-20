@@ -12,6 +12,11 @@ import {
 } from "../src/lib/negotiation/solver";
 import { prepareBayesianCondition } from "../src/lib/negotiation/experiment";
 import {
+  buildEvaluationReport,
+  calculateOpeningConcession,
+  calculateSavingMetrics,
+} from "../src/lib/evaluation";
+import {
   buildManualRoundEvidence,
   lastApprovedSystemOffer,
   terminalOutcomeForApprovedDecision,
@@ -507,6 +512,117 @@ check(
   ]),
   null,
 );
+
+// ---- Evaluation report calculations ---------------------------------------
+console.log("\nEvaluation report calculations:");
+const savings = calculateSavingMetrics(1400, 1260, "agreed");
+check("absolute saving is incumbent minus final", savings.absoluteSaving, 140, 0);
+check(
+  "relative saving divides by incumbent",
+  savings.relativeSaving,
+  140 / 1400,
+  1e-12,
+);
+const concession = calculateOpeningConcession(1500, 1260, "agreed");
+check(
+  "opening concession remains separate from incumbent saving",
+  concession.absoluteConcession,
+  240,
+  0,
+);
+const failedSavings = calculateSavingMetrics(1400, 0, "rejected");
+check(
+  "failed case has no absolute saving",
+  failedSavings.absoluteSaving,
+  null,
+  0,
+);
+check(
+  "failed case has no relative saving",
+  failedSavings.relativeSaving,
+  null,
+  0,
+);
+const failedConcession = calculateOpeningConcession(1500, 0, "expired");
+check(
+  "failed case has no opening concession",
+  failedConcession.absoluteConcession,
+  null,
+  0,
+);
+const failedReport = buildEvaluationReport([
+  {
+    id: "case-1",
+    origin: "A",
+    destination: "B",
+    currency: "GBP",
+    matched: true,
+    runs: [
+      {
+        condition: "incumbent_baseline",
+        status: "completed",
+        outcome: "agreed",
+        openingRate: null,
+        finalRate: 1400,
+        rounds: null,
+        startedAt: null,
+        completedAt: null,
+        deliveryDurationDays: null,
+      },
+      {
+        condition: "bayesian_no_memory",
+        status: "completed",
+        outcome: "rejected",
+        openingRate: 1500,
+        finalRate: 0,
+        rounds: 3,
+        startedAt: new Date("2026-08-21T10:00:00Z"),
+        completedAt: new Date("2026-08-21T10:30:00Z"),
+        deliveryDurationDays: 2,
+      },
+      {
+        condition: "full_memory",
+        status: "completed",
+        outcome: "agreed",
+        openingRate: 1450,
+        finalRate: 1250,
+        rounds: 2,
+        startedAt: new Date("2026-08-21T11:00:00Z"),
+        completedAt: new Date("2026-08-21T11:20:00Z"),
+        deliveryDurationDays: 3,
+      },
+    ],
+  },
+]);
+const failedRun = failedReport.cases[0]?.runs.find(
+  (run) => run.condition === "bayesian_no_memory",
+);
+check("failed result does not expose a zero final rate", failedRun?.finalRate, null, 0);
+check(
+  "failed result retains terminal rounds",
+  failedRun?.rounds,
+  3,
+  0,
+);
+check(
+  "failed result retains elapsed time",
+  failedRun?.elapsedMinutes,
+  30,
+  0,
+);
+check(
+  "failed result has no delivery duration",
+  failedRun?.deliveryDurationDays,
+  null,
+  0,
+);
+const failedAggregate = failedReport.aggregates.find(
+  (aggregate) => aggregate.condition === "bayesian_no_memory",
+);
+check("failed aggregate keeps the case in its denominator", failedAggregate?.caseCount, 1, 0);
+check("failed aggregate agreement rate is zero", failedAggregate?.agreementRate, 0, 0);
+check("failed aggregate excludes a zero final rate", failedAggregate?.meanFinalRate, null, 0);
+check("failed aggregate retains mean rounds", failedAggregate?.meanRounds, 3, 0);
 
 console.log(`\n${failures === 0 ? "ALL PASS" : `${failures} FAILURE(S)`}`);
 process.exit(failures === 0 ? 0 : 1);

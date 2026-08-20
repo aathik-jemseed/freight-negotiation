@@ -36,6 +36,7 @@ import {
   type ManualRunData,
 } from "@/components/shipments/manual-experiment-runner";
 import { ShipmentFormDialog } from "@/components/shipments/request-shipment-dialog";
+import { OutcomeMetricsForm } from "@/components/shipments/outcome-metrics-form";
 import { formatDate } from "@/lib/format";
 import { ensureExperimentalRuns } from "@/lib/experiments";
 import { EXPERIMENTAL_CONDITION_LABELS } from "@/lib/negotiation/experiment";
@@ -645,6 +646,18 @@ function ExperimentalRunRow({
           )
         ) : null}
       </div>
+      {run.status === "completed" && run.resultOutcome === "agreed" ? (
+        <div className="sm:col-span-2">
+          <OutcomeMetricsForm
+            runId={run.id}
+            isIncumbent={run.condition === "incumbent_baseline"}
+            initialOpeningRate={numberOrNull(run.openingRate)}
+            initialRounds={run.rounds}
+            initialElapsedMinutes={elapsedMinutes(run.startedAt, run.completedAt)}
+            initialDays={run.deliveryDurationDays}
+          />
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -694,4 +707,16 @@ function formatMoney(value: number, currency: string): string {
     currency,
     maximumFractionDigits: 2,
   }).format(value);
+}
+
+function numberOrNull(value: string | null): number | null {
+  if (value == null) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function elapsedMinutes(startedAt: Date | null, completedAt: Date | null) {
+  if (!startedAt || !completedAt) return null;
+  const elapsed = (completedAt.getTime() - startedAt.getTime()) / 60_000;
+  return elapsed >= 0 ? elapsed : null;
 }

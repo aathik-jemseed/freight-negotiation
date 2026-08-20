@@ -18,6 +18,11 @@ const links = [
     match: (p: string) => p.startsWith("/carriers"),
   },
   {
+    href: "/evaluation",
+    label: "Evaluation",
+    match: (p: string) => p.startsWith("/evaluation"),
+  },
+  {
     href: "/settings",
     label: "Settings",
     match: (p: string) => p.startsWith("/settings"),
@@ -29,10 +34,10 @@ export function Navbar() {
 
   return (
     <header className="border-b bg-background">
-      <div className="mx-auto flex h-14 max-w-5xl items-center gap-6 px-4">
+      <div className="mx-auto flex h-14 max-w-5xl items-center gap-2 px-4 sm:gap-6">
         <Link href="/" className="flex items-center gap-2 font-semibold">
           <ShipIcon className="size-5 text-primary" />
-          <span>Freight Negotiation AI</span>
+          <span className="hidden sm:inline">Freight Negotiation AI</span>
         </Link>
         <nav className="flex items-center gap-1">
           {links.map((link) => {
@@ -42,7 +47,7 @@ export function Navbar() {
                 key={link.href}
                 href={link.href}
                 className={cn(
-                  "rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
+                  "rounded-md px-2 py-1.5 text-sm font-medium transition-colors sm:px-3",
                   active
                     ? "bg-muted text-foreground"
                     : "text-muted-foreground hover:text-foreground",

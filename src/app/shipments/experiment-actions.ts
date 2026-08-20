@@ -49,6 +49,72 @@ const approvalSchema = z.object({
   editedRate: z.number().positive().optional(),
 });
 
+const outcomeMetricsSchema = z.object({
+  deliveryDurationDays: z.number().int().positive().nullable(),
+  openingRate: z.number().positive().nullable().optional(),
+  rounds: z.number().int().nonnegative().nullable().optional(),
+  elapsedMinutes: z.number().nonnegative().nullable().optional(),
+});
+
+export async function updateExperimentalOutcomeMetrics(
+  experimentalRunId: string,
+  input: unknown,
+) {
+  if (!z.uuid().safeParse(experimentalRunId).success) {
+    return { error: "Invalid experimental run" };
+  }
+  const parsed = outcomeMetricsSchema.safeParse(input);
+  if (!parsed.success) return { error: "Enter valid outcome measures" };
+
+  const [run] = await db
+    .select({
+      shipmentId: experimentalRuns.shipmentId,
+      condition: experimentalRuns.condition,
+      status: experimentalRuns.status,
+      outcome: experimentalRuns.resultOutcome,
+      completedAt: experimentalRuns.completedAt,
+    })
+    .from(experimentalRuns)
+    .where(eq(experimentalRuns.id, experimentalRunId))
+    .limit(1);
+  if (!run) return { error: "Experimental run not found" };
+  if (run.status !== "completed") {
+    return { error: "Delivery duration can only be recorded after completion" };
+  }
+  if (run.outcome !== "agreed") {
+    return { error: "Delivery duration is only available for agreements" };
+  }
+
+  const baselineValues =
+    run.condition === "incumbent_baseline"
+      ? {
+          openingRate:
+            parsed.data.openingRate == null
+              ? null
+              : String(parsed.data.openingRate),
+          rounds: parsed.data.rounds ?? null,
+          startedAt:
+            parsed.data.elapsedMinutes != null && run.completedAt
+              ? new Date(
+                  run.completedAt.getTime() -
+                    parsed.data.elapsedMinutes * 60_000,
+                )
+              : null,
+        }
+      : {};
+
+  await db
+    .update(experimentalRuns)
+    .set({
+      deliveryDurationDays: parsed.data.deliveryDurationDays,
+      ...baselineValues,
+    })
+    .where(eq(experimentalRuns.id, experimentalRunId));
+  revalidatePath(`/shipments/${run.shipmentId}`);
+  revalidatePath("/evaluation");
+  return { ok: true };
+}
+
 export async function startExperimentalRun(input: unknown) {
   const parsed = startRunSchema.safeParse(input);
   if (!parsed.success) return { error: "Invalid run selection" };

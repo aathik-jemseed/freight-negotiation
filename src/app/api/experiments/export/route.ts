@@ -1,8 +1,8 @@
-import { asc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 import { db } from "@/db";
 import { carriers, experimentalRuns, shipments } from "@/db/schema";
-import { ensureExperimentalRuns } from "@/lib/experiments";
+import { loadEvaluationReport } from "@/lib/evaluation-data";
 import { EXPERIMENTAL_CONDITIONS } from "@/lib/negotiation/types";
 
 export const runtime = "nodejs";
@@ -16,10 +16,10 @@ export async function GET(request: Request) {
     return new Response("Invalid shipment id", { status: 400 });
   }
 
-  const cases = shipmentId
-    ? await db.select().from(shipments).where(eq(shipments.id, shipmentId))
-    : await db.select().from(shipments).orderBy(asc(shipments.createdAt));
-  await Promise.all(cases.map((shipment) => ensureExperimentalRuns(shipment)));
+  const report = await loadEvaluationReport(shipmentId ?? undefined);
+  const evaluatedByShipment = new Map(
+    report.cases.map((evaluatedCase) => [evaluatedCase.id, evaluatedCase]),
+  );
 
   const rows = await db
     .select({
@@ -31,19 +31,17 @@ export async function GET(request: Request) {
     .innerJoin(shipments, eq(experimentalRuns.shipmentId, shipments.id))
     .leftJoin(carriers, eq(experimentalRuns.resultCarrierId, carriers.id));
   const selected = rows
-    .filter((row) => !shipmentId || row.shipment.id === shipmentId)
+    .filter(
+      (row) =>
+        (!shipmentId || row.shipment.id === shipmentId) &&
+        evaluatedByShipment.has(row.shipment.id),
+    )
     .sort((a, b) => {
       const caseOrder = a.shipment.createdAt.getTime() - b.shipment.createdAt.getTime();
       return caseOrder ||
         EXPERIMENTAL_CONDITIONS.indexOf(a.run.condition) -
           EXPERIMENTAL_CONDITIONS.indexOf(b.run.condition);
     });
-  const baselineByShipment = new Map(
-    selected
-      .filter((row) => row.run.condition === "incumbent_baseline")
-      .map((row) => [row.shipment.id, numberOrNull(row.run.finalRate)]),
-  );
-
   const headers = [
     "shipment_id",
     "condition",
@@ -70,24 +68,27 @@ export async function GET(request: Request) {
     "result_carrier",
     "opening_rate",
     "final_rate",
+    "agreement",
+    "opening_to_final_carrier_concession",
+    "opening_to_final_carrier_concession_relative",
     "rounds",
     "started_at",
     "completed_at",
+    "elapsed_minutes",
+    "delivery_duration_days",
+    "incumbent_final_rate",
+    "no_memory_final_rate",
+    "full_memory_final_rate",
     "absolute_saving_vs_incumbent",
     "relative_saving_vs_incumbent",
+    "full_memory_improvement_vs_no_memory",
     "notes",
   ];
   const body = selected.map(({ run, shipment, carrierName }) => {
-    const baseline = baselineByShipment.get(shipment.id) ?? null;
-    const finalRate = numberOrNull(run.finalRate);
-    const absoluteSaving =
-      run.condition !== "incumbent_baseline" &&
-      baseline != null &&
-      finalRate != null
-        ? baseline - finalRate
-        : null;
-    const relativeSaving =
-      absoluteSaving != null && baseline ? absoluteSaving / baseline : null;
+    const evaluatedCase = evaluatedByShipment.get(shipment.id)!;
+    const metrics = evaluatedCase.runs.find(
+      (candidate) => candidate.condition === run.condition,
+    )!;
     const snapshot = shipment.matchedCaseSnapshot;
 
     return [
@@ -116,12 +117,21 @@ export async function GET(request: Request) {
       run.resultOutcome,
       carrierName,
       run.openingRate,
-      run.finalRate,
+      metrics.finalRate,
+      metrics.agreement,
+      metrics.openingConcession,
+      metrics.openingConcessionRelative,
       run.rounds,
       run.startedAt?.toISOString(),
       run.completedAt?.toISOString(),
-      absoluteSaving,
-      relativeSaving,
+      metrics.elapsedMinutes,
+      metrics.deliveryDurationDays,
+      evaluatedCase.incumbentFinalRate,
+      evaluatedCase.noMemoryFinalRate,
+      evaluatedCase.fullMemoryFinalRate,
+      metrics.absoluteSavingVsIncumbent,
+      metrics.relativeSavingVsIncumbent,
+      evaluatedCase.fullMemoryImprovementVsNoMemory,
       run.notes,
     ];
   });
@@ -139,13 +149,10 @@ export async function GET(request: Request) {
 
 function csvCell(value: unknown): string {
   if (value == null) return "";
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : "";
+  }
   let text = String(value);
   if (/^[=+\-@]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
-
-function numberOrNull(value: string | null): number | null {
-  if (value == null) return null;
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
 }

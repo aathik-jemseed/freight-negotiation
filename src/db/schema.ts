@@ -120,6 +120,9 @@ export const experimentalRuns = pgTable(
     openingRate: numeric("opening_rate"),
     finalRate: numeric("final_rate"),
     rounds: integer("rounds"),
+    // Manually recorded realised service duration. Kept separate from transit
+    // estimates stated in carrier quotes.
+    deliveryDurationDays: integer("delivery_duration_days"),
     notes: text("notes"),
     startedAt: timestamp("started_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
