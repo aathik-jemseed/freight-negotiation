@@ -93,12 +93,31 @@ export async function loadStructuredCarrierHistory(carrierId: string) {
 
   return rows.map((row) => ({
     lane: row.lane,
+    currency: row.currency,
     openingRate: row.openingRate != null ? Number(row.openingRate) : null,
+    finalRate: row.finalRate != null ? Number(row.finalRate) : null,
     acceptedRate: row.acceptedRate != null ? Number(row.acceptedRate) : null,
+    totalConcession:
+      row.totalConcession != null ? Number(row.totalConcession) : null,
     concessionPct:
       row.concessionPct != null ? Number(row.concessionPct) : null,
     rounds: row.rounds,
+    terminalOutcome: row.terminalOutcome ?? "agreed",
+    responseTimeSummary: row.responseTimeSummary ?? {
+      sampleCount: 0,
+      averageMinutes: null,
+      minimumMinutes: null,
+      maximumMinutes: null,
+      nonResponseCount: 0,
+    },
     marketEvidenceUsed: row.marketEvidenceUsed,
-    pickupOnTime: row.pickupOnTime,
+    deliveryDurationDays: row.deliveryDurationDays,
+    deliveryOnTime: row.deliveryOnTime,
+    serviceCancelled: row.serviceCancelled,
+    claimOrServiceFailure: row.claimOrServiceFailure,
+    unexpectedSurchargeAmount:
+      row.unexpectedSurchargeAmount != null
+        ? Number(row.unexpectedSurchargeAmount)
+        : null,
   }));
 }

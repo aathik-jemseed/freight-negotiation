@@ -6,11 +6,13 @@ import { z } from "zod";
 
 import { db } from "@/db";
 import {
+  carrierNegotiationOutcomes,
   carriers,
   experimentalRunResponses,
   experimentalRuns,
   shipments,
 } from "@/db/schema";
+import { reflectCarrierOutcome } from "@/lib/carrier-reflection";
 import { ensureExperimentalRuns } from "@/lib/experiments";
 import {
   buildManualRoundEvidence,
@@ -18,6 +20,10 @@ import {
   terminalOutcomeForApprovedDecision,
   terminalOutcomeForCarrierResponse,
 } from "@/lib/negotiation/manual-experiment";
+import {
+  completeManualExperimentalRun,
+  ensureCompletedRunLearning,
+} from "@/lib/negotiation/lifecycle";
 import { constructNegotiationTurn } from "@/lib/negotiation/run";
 import type {
   BayesianCondition,
@@ -51,6 +57,11 @@ const approvalSchema = z.object({
 
 const outcomeMetricsSchema = z.object({
   deliveryDurationDays: z.number().int().positive().nullable(),
+  deliveryOnTime: z.boolean().nullable(),
+  serviceCancelled: z.boolean(),
+  claimOrServiceFailure: z.boolean(),
+  unexpectedSurchargeAmount: z.number().nonnegative().nullable(),
+  serviceOutcomeNotes: z.string().trim().max(2000).nullable(),
   openingRate: z.number().positive().nullable().optional(),
   rounds: z.number().int().nonnegative().nullable().optional(),
   elapsedMinutes: z.number().nonnegative().nullable().optional(),
@@ -72,6 +83,14 @@ export async function updateExperimentalOutcomeMetrics(
       condition: experimentalRuns.condition,
       status: experimentalRuns.status,
       outcome: experimentalRuns.resultOutcome,
+      resultCarrierId: experimentalRuns.resultCarrierId,
+      deliveryDurationDays: experimentalRuns.deliveryDurationDays,
+      deliveryOnTime: experimentalRuns.deliveryOnTime,
+      serviceCancelled: experimentalRuns.serviceCancelled,
+      claimOrServiceFailure: experimentalRuns.claimOrServiceFailure,
+      unexpectedSurchargeAmount: experimentalRuns.unexpectedSurchargeAmount,
+      serviceOutcomeNotes: experimentalRuns.serviceOutcomeNotes,
+      serviceOutcomeRecordedAt: experimentalRuns.serviceOutcomeRecordedAt,
       completedAt: experimentalRuns.completedAt,
     })
     .from(experimentalRuns)
@@ -84,6 +103,20 @@ export async function updateExperimentalOutcomeMetrics(
   if (run.outcome !== "agreed") {
     return { error: "Delivery duration is only available for agreements" };
   }
+
+  const serviceOutcomeNotes = parsed.data.serviceOutcomeNotes || null;
+  const serviceChanged =
+    run.serviceOutcomeRecordedAt == null ||
+    run.deliveryDurationDays !== parsed.data.deliveryDurationDays ||
+    run.deliveryOnTime !== parsed.data.deliveryOnTime ||
+    run.serviceCancelled !== parsed.data.serviceCancelled ||
+    run.claimOrServiceFailure !== parsed.data.claimOrServiceFailure ||
+    numberOrNull(run.unexpectedSurchargeAmount) !==
+      parsed.data.unexpectedSurchargeAmount ||
+    run.serviceOutcomeNotes !== serviceOutcomeNotes;
+  const serviceOutcomeRecordedAt = serviceChanged
+    ? new Date()
+    : (run.serviceOutcomeRecordedAt ?? new Date());
 
   const baselineValues =
     run.condition === "incumbent_baseline"
@@ -107,9 +140,53 @@ export async function updateExperimentalOutcomeMetrics(
     .update(experimentalRuns)
     .set({
       deliveryDurationDays: parsed.data.deliveryDurationDays,
+      deliveryOnTime: parsed.data.deliveryOnTime,
+      serviceCancelled: parsed.data.serviceCancelled,
+      claimOrServiceFailure: parsed.data.claimOrServiceFailure,
+      unexpectedSurchargeAmount:
+        parsed.data.unexpectedSurchargeAmount == null
+          ? null
+          : String(parsed.data.unexpectedSurchargeAmount),
+      serviceOutcomeNotes,
+      serviceOutcomeRecordedAt,
       ...baselineValues,
     })
     .where(eq(experimentalRuns.id, experimentalRunId));
+
+  if (run.condition === "full_memory" && run.resultCarrierId) {
+    await ensureCompletedRunLearning(experimentalRunId);
+    const outcomeRows = await db
+      .update(carrierNegotiationOutcomes)
+      .set({
+        deliveryDurationDays: parsed.data.deliveryDurationDays,
+        deliveryOnTime: parsed.data.deliveryOnTime,
+        serviceCancelled: parsed.data.serviceCancelled,
+        claimOrServiceFailure: parsed.data.claimOrServiceFailure,
+        unexpectedSurchargeAmount:
+          parsed.data.unexpectedSurchargeAmount == null
+            ? null
+            : String(parsed.data.unexpectedSurchargeAmount),
+        serviceOutcomeNotes,
+        serviceOutcomeRecordedAt,
+        ...(serviceChanged
+          ? { serviceReflection: null, serviceReflectedAt: null }
+          : {}),
+      })
+      .where(
+        and(
+          eq(
+            carrierNegotiationOutcomes.experimentalRunId,
+            experimentalRunId,
+          ),
+          eq(carrierNegotiationOutcomes.carrierId, run.resultCarrierId),
+        ),
+      )
+      .returning({ id: carrierNegotiationOutcomes.id });
+    for (const outcome of outcomeRows) {
+      await reflectCarrierOutcome(outcome.id, "service");
+    }
+    revalidatePath(`/carriers/${run.resultCarrierId}`);
+  }
   revalidatePath(`/shipments/${run.shipmentId}`);
   revalidatePath("/evaluation");
   return { ok: true };
@@ -186,7 +263,10 @@ export async function recordExperimentalResponse(
   const context = await loadRunContext(experimentalRunId);
   if (!context) return { error: "Experimental run not found" };
   const { run, shipment, carrier } = context;
-  if (run.status !== "in_progress") return { error: "This run is complete" };
+  if (run.status !== "in_progress") {
+    await ensureCompletedRunLearning(run.id);
+    return { error: "This run is complete" };
+  }
   if (run.condition === "incumbent_baseline") {
     return { error: "The incumbent baseline does not use the manual runner" };
   }
@@ -231,11 +311,10 @@ export async function recordExperimentalResponse(
     await db.insert(experimentalRunResponses).values(commonValues);
     const outcome = terminalOutcomeForCarrierResponse(response.intent);
     if (!outcome) return { error: "Unsupported terminal response" };
-    await completeRun({
+    await completeManualExperimentalRun({
       runId: run.id,
-      shipmentId: shipment.id,
       outcome,
-      finalRate,
+      agreedRate: finalRate,
       rounds: run.rounds ?? 0,
     });
     revalidateShipment(shipment.id, carrier.id);
@@ -321,6 +400,10 @@ export async function approveExperimentalDecision(
   const context = await loadDecisionContext(responseId);
   if (!context) return { error: "Decision not found" };
   const { response, run, shipment, carrier } = context;
+  if (run.status === "completed") {
+    await ensureCompletedRunLearning(run.id);
+    return { error: "This decision is no longer actionable" };
+  }
   if (
     shipment.status === "booked" ||
     shipment.status === "cancelled" ||
@@ -346,11 +429,10 @@ export async function approveExperimentalDecision(
 
   const outcome = terminalOutcomeForApprovedDecision(decision.action);
   if (outcome) {
-    await completeRun({
+    await completeManualExperimentalRun({
       runId: run.id,
-      shipmentId: shipment.id,
       outcome,
-      finalRate: outcome === "agreed" ? decision.proposedRate : null,
+      agreedRate: outcome === "agreed" ? decision.proposedRate : null,
       rounds: run.rounds ?? 0,
     });
   }
@@ -364,6 +446,10 @@ export async function rejectExperimentalDecision(responseId: string) {
   const context = await loadDecisionContext(responseId);
   if (!context) return { error: "Decision not found" };
   const { response, run, shipment, carrier } = context;
+  if (run.status === "completed") {
+    await ensureCompletedRunLearning(run.id);
+    return { error: "This decision is no longer actionable" };
+  }
   if (
     shipment.status === "booked" ||
     shipment.status === "cancelled" ||
@@ -384,11 +470,10 @@ export async function rejectExperimentalDecision(responseId: string) {
     )
     .returning({ id: experimentalRunResponses.id });
   if (!rejected) return { error: "This decision is no longer actionable" };
-  await completeRun({
+  await completeManualExperimentalRun({
     runId: run.id,
-    shipmentId: shipment.id,
     outcome: "rejected",
-    finalRate: null,
+    agreedRate: null,
     rounds: run.rounds ?? 0,
   });
   revalidateShipment(shipment.id, carrier.id);
@@ -437,49 +522,6 @@ function applyEditedRate(
     return decision;
   }
   return { ...decision, proposedRate: Math.min(editedRate, decision.maxRate) };
-}
-
-async function completeRun(args: {
-  runId: string;
-  shipmentId: string;
-  outcome: "agreed" | "rejected" | "expired";
-  finalRate: number | null;
-  rounds: number;
-}) {
-  await db
-    .update(experimentalRuns)
-    .set({
-      status: "completed",
-      resultOutcome: args.outcome,
-      finalRate: args.finalRate == null ? null : String(args.finalRate),
-      rounds: args.rounds,
-      completedAt: new Date(),
-    })
-    .where(eq(experimentalRuns.id, args.runId));
-  await refreshShipmentStatus(args.shipmentId);
-}
-
-async function refreshShipmentStatus(shipmentId: string) {
-  const runs = await db
-    .select({
-      condition: experimentalRuns.condition,
-      status: experimentalRuns.status,
-      outcome: experimentalRuns.resultOutcome,
-    })
-    .from(experimentalRuns)
-    .where(eq(experimentalRuns.shipmentId, shipmentId));
-  const bayesianRuns = runs.filter(
-    (run) => run.condition !== "incumbent_baseline",
-  );
-  const allComplete =
-    bayesianRuns.length === 2 &&
-    bayesianRuns.every((run) => run.status === "completed");
-  const status = allComplete
-    ? bayesianRuns.some((run) => run.outcome === "agreed")
-      ? "booked"
-      : "cancelled"
-    : "negotiating";
-  await db.update(shipments).set({ status }).where(eq(shipments.id, shipmentId));
 }
 
 function revalidateShipment(shipmentId: string, carrierId: string) {

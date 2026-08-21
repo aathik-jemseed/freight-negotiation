@@ -8,6 +8,14 @@ import { updateExperimentalOutcomeMetrics } from "@/app/shipments/experiment-act
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 
 export function OutcomeMetricsForm({
   runId,
@@ -16,6 +24,11 @@ export function OutcomeMetricsForm({
   initialRounds,
   initialElapsedMinutes,
   initialDays,
+  initialOnTime,
+  initialCancelled,
+  initialClaimOrFailure,
+  initialUnexpectedSurcharge,
+  initialServiceNotes,
 }: {
   runId: string;
   isIncumbent: boolean;
@@ -23,6 +36,11 @@ export function OutcomeMetricsForm({
   initialRounds: number | null;
   initialElapsedMinutes: number | null;
   initialDays: number | null;
+  initialOnTime: boolean | null;
+  initialCancelled: boolean | null;
+  initialClaimOrFailure: boolean | null;
+  initialUnexpectedSurcharge: number | null;
+  initialServiceNotes: string | null;
 }) {
   const router = useRouter();
   const [openingRate, setOpeningRate] = useState(
@@ -35,6 +53,17 @@ export function OutcomeMetricsForm({
     initialElapsedMinutes == null ? "" : String(initialElapsedMinutes),
   );
   const [days, setDays] = useState(initialDays == null ? "" : String(initialDays));
+  const [onTime, setOnTime] = useState(
+    initialOnTime == null ? "unknown" : initialOnTime ? "yes" : "no",
+  );
+  const [cancelled, setCancelled] = useState(initialCancelled ?? false);
+  const [claimOrFailure, setClaimOrFailure] = useState(
+    initialClaimOrFailure ?? false,
+  );
+  const [unexpectedSurcharge, setUnexpectedSurcharge] = useState(
+    initialUnexpectedSurcharge == null ? "" : String(initialUnexpectedSurcharge),
+  );
+  const [serviceNotes, setServiceNotes] = useState(initialServiceNotes ?? "");
   const [isPending, startTransition] = useTransition();
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -44,11 +73,21 @@ export function OutcomeMetricsForm({
     const parsedRounds = rounds === "" ? null : Number(rounds);
     const parsedElapsedMinutes =
       elapsedMinutes === "" ? null : Number(elapsedMinutes);
+    const parsedUnexpectedSurcharge =
+      unexpectedSurcharge === "" ? null : Number(unexpectedSurcharge);
     if (
       deliveryDurationDays != null &&
       (!Number.isInteger(deliveryDurationDays) || deliveryDurationDays <= 0)
     ) {
       toast.error("Enter a whole number of delivery days");
+      return;
+    }
+    if (
+      parsedUnexpectedSurcharge != null &&
+      (!Number.isFinite(parsedUnexpectedSurcharge) ||
+        parsedUnexpectedSurcharge < 0)
+    ) {
+      toast.error("Enter a valid unexpected surcharge amount");
       return;
     }
     if (
@@ -65,6 +104,11 @@ export function OutcomeMetricsForm({
     startTransition(async () => {
       const result = await updateExperimentalOutcomeMetrics(runId, {
         deliveryDurationDays,
+        deliveryOnTime: onTime === "unknown" ? null : onTime === "yes",
+        serviceCancelled: cancelled,
+        claimOrServiceFailure: claimOrFailure,
+        unexpectedSurchargeAmount: parsedUnexpectedSurcharge,
+        serviceOutcomeNotes: serviceNotes.trim() || null,
         ...(isIncumbent
           ? {
               openingRate: parsedOpeningRate,
@@ -77,7 +121,7 @@ export function OutcomeMetricsForm({
         toast.error(result.error);
         return;
       }
-      toast.success("Outcome measures saved");
+      toast.success("Service outcome saved");
       router.refresh();
     });
   }
@@ -85,10 +129,11 @@ export function OutcomeMetricsForm({
   return (
     <form
       onSubmit={submit}
-      className="flex flex-wrap items-end gap-2 rounded-md bg-muted/35 p-3"
+      className="grid gap-3 rounded-md bg-muted/35 p-3"
     >
-      {isIncumbent ? (
-        <>
+      <div className="flex flex-wrap items-end gap-2">
+        {isIncumbent ? (
+          <>
           <MetricInput
             id={`${runId}-opening`}
             label="Opening rate"
@@ -116,27 +161,121 @@ export function OutcomeMetricsForm({
             onChange={setElapsedMinutes}
             disabled={isPending}
           />
-        </>
-      ) : null}
-      <div className="grid gap-1">
-        <Label htmlFor={`${runId}-delivery`} className="text-xs">
-          Delivery duration (days)
-        </Label>
-        <Input
-          id={`${runId}-delivery`}
-          type="number"
-          min="1"
-          step="1"
-          value={days}
-          onChange={(event) => setDays(event.target.value)}
-          className="h-8 w-32"
+          </>
+        ) : null}
+        <div className="grid gap-1">
+          <Label htmlFor={`${runId}-delivery`} className="text-xs">
+            Actual delivery duration (days)
+          </Label>
+          <Input
+            id={`${runId}-delivery`}
+            type="number"
+            min="1"
+            step="1"
+            value={days}
+            onChange={(event) => setDays(event.target.value)}
+            className="h-8 w-48"
+            disabled={isPending}
+          />
+        </div>
+        <div className="grid gap-1">
+          <Label htmlFor={`${runId}-on-time`} className="text-xs">
+            On-time status
+          </Label>
+          <Select value={onTime} onValueChange={setOnTime} disabled={isPending}>
+            <SelectTrigger id={`${runId}-on-time`} size="sm" className="w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="unknown">Unknown</SelectItem>
+              <SelectItem value="yes">On time</SelectItem>
+              <SelectItem value="no">Late</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-1">
+          <Label htmlFor={`${runId}-surcharge`} className="text-xs">
+            Unexpected surcharge
+          </Label>
+          <Input
+            id={`${runId}-surcharge`}
+            type="number"
+            min="0"
+            step="0.01"
+            value={unexpectedSurcharge}
+            onChange={(event) => setUnexpectedSurcharge(event.target.value)}
+            className="h-8 w-40"
+            disabled={isPending}
+          />
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-4">
+        <ServiceCheckbox
+          id={`${runId}-cancelled`}
+          label="Cancelled after booking"
+          checked={cancelled}
+          onChange={setCancelled}
+          disabled={isPending}
+        />
+        <ServiceCheckbox
+          id={`${runId}-claim`}
+          label="Claim or service failure"
+          checked={claimOrFailure}
+          onChange={setClaimOrFailure}
           disabled={isPending}
         />
       </div>
-      <Button type="submit" size="sm" variant="outline" disabled={isPending}>
-        {isPending ? "Saving..." : "Save measures"}
+      <div className="grid gap-1">
+        <Label htmlFor={`${runId}-service-notes`} className="text-xs">
+          Service notes (optional)
+        </Label>
+        <Textarea
+          id={`${runId}-service-notes`}
+          value={serviceNotes}
+          onChange={(event) => setServiceNotes(event.target.value)}
+          maxLength={2000}
+          rows={2}
+          disabled={isPending}
+        />
+      </div>
+      <Button
+        type="submit"
+        size="sm"
+        variant="outline"
+        className="w-fit"
+        disabled={isPending}
+      >
+        {isPending ? "Saving..." : "Save service outcome"}
       </Button>
     </form>
+  );
+}
+
+function ServiceCheckbox({
+  id,
+  label,
+  checked,
+  onChange,
+  disabled,
+}: {
+  id: string;
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled: boolean;
+}) {
+  return (
+    <label htmlFor={id} className="flex items-center gap-2 text-xs font-medium">
+      <input
+        id={id}
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+        disabled={disabled}
+        className="size-4 accent-primary"
+      />
+      {label}
+    </label>
   );
 }
 

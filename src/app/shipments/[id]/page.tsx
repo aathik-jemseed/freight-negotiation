@@ -16,6 +16,7 @@ import {
 import type {
   CarrierOutreach,
   ExperimentalRun,
+  Shipment,
 } from "@/db/schema";
 import {
   NegotiationCard,
@@ -420,8 +421,9 @@ export default async function ShipmentDetailPage({
               .map((run) => (
                 <ExperimentalRunRow
                   key={run.id}
-                  run={run}
-                  shipmentId={shipment.id}
+                   run={run}
+                   shipmentId={shipment.id}
+                   shipmentStatus={shipment.status}
                   currency={marketEvidence.currency}
                   incumbentRate={
                     shipment.incumbentCompanyFinalRate
@@ -574,6 +576,7 @@ export default async function ShipmentDetailPage({
 function ExperimentalRunRow({
   run,
   shipmentId,
+  shipmentStatus,
   currency,
   incumbentRate,
   hasManualMarketEvidence,
@@ -582,6 +585,7 @@ function ExperimentalRunRow({
 }: {
   run: ExperimentalRun;
   shipmentId: string;
+  shipmentStatus: Shipment["status"];
   currency: string;
   incumbentRate: number | null;
   hasManualMarketEvidence: boolean;
@@ -653,7 +657,9 @@ function ExperimentalRunRow({
           )
         ) : null}
       </div>
-      {run.status === "completed" && run.resultOutcome === "agreed" ? (
+      {shipmentStatus === "booked" &&
+      run.status === "completed" &&
+      run.resultOutcome === "agreed" ? (
         <div className="sm:col-span-2">
           <OutcomeMetricsForm
             runId={run.id}
@@ -662,6 +668,13 @@ function ExperimentalRunRow({
             initialRounds={run.rounds}
             initialElapsedMinutes={elapsedMinutes(run.startedAt, run.completedAt)}
             initialDays={run.deliveryDurationDays}
+            initialOnTime={run.deliveryOnTime}
+            initialCancelled={run.serviceCancelled}
+            initialClaimOrFailure={run.claimOrServiceFailure}
+            initialUnexpectedSurcharge={numberOrNull(
+              run.unexpectedSurchargeAmount,
+            )}
+            initialServiceNotes={run.serviceOutcomeNotes}
           />
         </div>
       ) : null}

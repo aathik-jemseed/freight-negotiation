@@ -23,7 +23,7 @@ export function ContactCarriersButton({
   function onClick() {
     startTransition(async () => {
       const result = await contactCarriers(shipmentId, condition);
-      if (result?.error) {
+      if ("error" in result) {
         toast.error(result.error);
         return;
       }

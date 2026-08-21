@@ -97,12 +97,29 @@ export type CommercialContext = {
 
 export type StructuredCarrierHistory = {
   lane: string;
+  currency: string | null;
   openingRate: number | null;
+  finalRate: number | null;
   acceptedRate: number | null;
+  totalConcession: number | null;
   concessionPct: number | null;
   rounds: number;
+  terminalOutcome: "agreed" | "rejected" | "expired";
+  responseTimeSummary: ResponseTimeSummary;
   marketEvidenceUsed: boolean;
-  pickupOnTime: boolean | null;
+  deliveryDurationDays: number | null;
+  deliveryOnTime: boolean | null;
+  serviceCancelled: boolean | null;
+  claimOrServiceFailure: boolean | null;
+  unexpectedSurchargeAmount: number | null;
+};
+
+export type ResponseTimeSummary = {
+  sampleCount: number;
+  averageMinutes: number | null;
+  minimumMinutes: number | null;
+  maximumMinutes: number | null;
+  nonResponseCount: number;
 };
 
 // One immutable input bundle per matched shipment case. It is captured before

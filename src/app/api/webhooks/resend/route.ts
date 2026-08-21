@@ -3,14 +3,12 @@ import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/db";
-import { carrierOutreach, outreachMessages, shipments } from "@/db/schema";
+import { carrierOutreach, outreachMessages } from "@/db/schema";
 import { resend } from "@/lib/resend";
 import { mastra } from "@/mastra";
-import { getCarrierMemory, setCarrierMemory } from "@/lib/carrier-memory";
 import { mergeReplySummary } from "@/lib/reply-summary";
 import { runNegotiationTurn } from "@/lib/negotiation/run";
 import type { CurrentRoundEvidence } from "@/lib/negotiation/types";
-import { mayUpdatePersistentCarrierMemory } from "@/lib/negotiation/experiment";
 import {
   bookCarrierOutreach,
   closeCarrierOutreach,
@@ -140,77 +138,10 @@ export async function POST(req: Request) {
     }
   }
 
-  // Update cross-shipment working memory only after game construction has consumed
-  // the reply as current-round evidence.
-  if (mayUpdatePersistentCarrierMemory(outreach.condition)) {
-    await updateCarrierMemoryFromReply(
-      outreach.carrierId,
-      outreach.shipmentId,
-      reply,
-    );
-  }
-
   revalidatePath(`/shipments/${outreach.shipmentId}`);
   revalidatePath(`/carriers/${outreach.carrierId}`);
 
   return new Response("ok", { status: 200 });
-}
-
-// Uses the carrier agent to merge a classified reply (quote, transit, notes)
-// into the carrier's working-memory profile. Guarded so a memory-store or model
-// failure doesn't fail the webhook.
-async function updateCarrierMemoryFromReply(
-  carrierId: string,
-  shipmentId: string,
-  reply: Reply,
-) {
-  const hasInfo =
-    reply.intent === "quote" ||
-    reply.transitDays != null ||
-    Boolean(reply.notes?.trim());
-  if (!hasInfo) return;
-
-  try {
-    const [shipment] = await db
-      .select()
-      .from(shipments)
-      .where(eq(shipments.id, shipmentId))
-      .limit(1);
-    const lane = shipment
-      ? `${shipment.origin} → ${shipment.destination}`
-      : "their lane";
-
-    const { workingMemory, template } = await getCarrierMemory(carrierId);
-    const current = workingMemory?.trim() ? workingMemory : template;
-    const today = new Date().toISOString().slice(0, 10);
-
-    const facts = [
-      `- Intent: ${reply.intent}`,
-      reply.quotedAmount != null
-        ? `- Quoted rate: ${reply.quotedAmount} ${reply.currency ?? "USD"} on ${lane} (${today})`
-        : null,
-      reply.transitDays != null ? `- Transit days: ${reply.transitDays}` : null,
-      reply.notes?.trim() ? `- Notes: ${reply.notes.trim()}` : null,
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const { object } = await mastra.getAgent("carrierAgent").generate(
-      `Current carrier profile:
-${current}
-
-New information from the carrier's latest reply:
-${facts}
-
-Return the FULL updated carrier profile as Markdown, keeping the same section headings. Fold the new information into the matching sections (e.g. add the quote under Historical Quotes; update Negotiation Style / Rate Flexibility / Transit if revealed). Do not invent facts and do not duplicate existing entries.`,
-      { structuredOutput: { schema: z.object({ profile: z.string() }) } },
-    );
-
-    const updated = object.profile?.trim();
-    if (updated) await setCarrierMemory(carrierId, updated);
-  } catch {
-    // Non-fatal — the profile just won't update this time.
-  }
 }
 
 function extractReplyToken(receivedFor: string[]): string | null {

@@ -167,12 +167,29 @@ const euRowSchema = z.object({
 
 const historyItemSchema = z.object({
   lane: z.string(),
+  currency: z.string().nullable().optional(),
   openingRate: z.number().nullable(),
+  finalRate: z.number().nullable().optional(),
   acceptedRate: z.number().nullable(),
+  totalConcession: z.number().nullable().optional(),
   concessionPct: z.number().nullable(),
   rounds: z.number(),
+  terminalOutcome: z.enum(["agreed", "rejected", "expired"]).optional(),
+  responseTimeSummary: z
+    .object({
+      sampleCount: z.number(),
+      averageMinutes: z.number().nullable(),
+      minimumMinutes: z.number().nullable(),
+      maximumMinutes: z.number().nullable(),
+      nonResponseCount: z.number(),
+    })
+    .optional(),
   marketEvidenceUsed: z.boolean(),
-  pickupOnTime: z.boolean().nullable(),
+  deliveryDurationDays: z.number().nullable().optional(),
+  deliveryOnTime: z.boolean().nullable().optional(),
+  serviceCancelled: z.boolean().nullable().optional(),
+  claimOrServiceFailure: z.boolean().nullable().optional(),
+  unexpectedSurchargeAmount: z.number().nullable().optional(),
 });
 
 const competingQuoteSchema = z.object({
@@ -426,10 +443,13 @@ function buildGamePrompt(
   const historyText = ctx.history.length
     ? ctx.history
         .map(
-          (h) =>
-            `- ${h.lane}: opened ${fmt(h.openingRate)}, accepted ${fmt(
-              h.acceptedRate,
-            )}${h.concessionPct != null ? ` (concession ${(h.concessionPct * 100).toFixed(1)}%)` : ""}, ${h.rounds} round(s)${h.marketEvidenceUsed ? ", market evidence used" : ""}${h.pickupOnTime == null ? "" : h.pickupOnTime ? ", on-time" : ", late"}`,
+          (h) => {
+            const result = h.terminalOutcome ?? "agreed";
+            const response = h.responseTimeSummary;
+            return `- ${h.lane}: ${result}, rates in ${h.currency ?? "unknown currency"}, opened ${fmt(h.openingRate)}, final ${fmt(
+              h.finalRate ?? h.acceptedRate,
+            )}${h.totalConcession == null ? "" : ` (total concession ${h.totalConcession}${h.concessionPct == null ? "" : `, ${(h.concessionPct * 100).toFixed(1)}%`})`}, ${h.rounds} round(s)${response == null ? "" : `, responses ${response.sampleCount}${response.averageMinutes == null ? "" : ` averaging ${response.averageMinutes.toFixed(1)} min`}${response.minimumMinutes == null || response.maximumMinutes == null ? "" : ` (range ${response.minimumMinutes.toFixed(1)}-${response.maximumMinutes.toFixed(1)} min)`}`}${response?.nonResponseCount ? `, ${response.nonResponseCount} non-response(s)` : ""}${h.marketEvidenceUsed ? ", market evidence used" : ""}${h.deliveryDurationDays == null ? "" : `, delivered in ${h.deliveryDurationDays} day(s)`}${h.deliveryOnTime == null ? "" : h.deliveryOnTime ? ", on-time" : ", late"}${h.serviceCancelled ? ", service cancelled" : ""}${h.claimOrServiceFailure ? ", claim/service failure" : ""}${h.unexpectedSurchargeAmount == null ? "" : `, unexpected surcharge ${h.unexpectedSurchargeAmount}`}`;
+          },
         )
         .join("\n")
     : "(no prior completed negotiations on record)";

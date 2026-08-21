@@ -199,6 +199,15 @@ export async function runNegotiationTurn(
 
   const carrierQuote = Number(outreach.quotedAmount);
   if (!Number.isFinite(carrierQuote)) return null;
+  const expectedCurrency =
+    shipment.matchedCaseSnapshot?.market.currency ?? shipment.marketCurrency;
+  if (
+    expectedCurrency &&
+    outreach.quotedCurrency &&
+    outreach.quotedCurrency.toUpperCase() !== expectedCurrency.toUpperCase()
+  ) {
+    return null;
+  }
   const frozenCarrier = shipment.matchedCaseSnapshot?.carriers.find(
     (entry) => entry.carrierId === carrier.id,
   );

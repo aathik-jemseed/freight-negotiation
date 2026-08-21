@@ -12,6 +12,10 @@ import {
 } from "../src/lib/negotiation/solver";
 import { prepareBayesianCondition } from "../src/lib/negotiation/experiment";
 import {
+  historyForNextGame,
+  summarizeResponseTimes,
+} from "../src/lib/negotiation/learning";
+import {
   buildEvaluationReport,
   calculateOpeningConcession,
   calculateSavingMetrics,
@@ -396,12 +400,27 @@ const frozenMemory = {
   structuredHistory: [
     {
       lane: "Birmingham → Manchester",
+      currency: "GBP",
       openingRate: 1420,
+      finalRate: 1300,
       acceptedRate: 1300,
+      totalConcession: 120,
       concessionPct: 120 / 1420,
       rounds: 2,
+      terminalOutcome: "agreed" as const,
+      responseTimeSummary: {
+        sampleCount: 2,
+        averageMinutes: 45,
+        minimumMinutes: 30,
+        maximumMinutes: 60,
+        nonResponseCount: 0,
+      },
       marketEvidenceUsed: true,
-      pickupOnTime: true,
+      deliveryDurationDays: 2,
+      deliveryOnTime: true,
+      serviceCancelled: false,
+      claimOrServiceFailure: false,
+      unexpectedSurchargeAmount: null,
     },
   ],
 };
@@ -464,6 +483,58 @@ check(
   true,
   0,
 );
+
+const terminalHistory = {
+  ...frozenMemory.structuredHistory[0],
+  finalRate: 1360,
+  acceptedRate: null,
+  totalConcession: 60,
+  concessionPct: 60 / 1420,
+  rounds: 3,
+  terminalOutcome: "rejected" as const,
+  deliveryDurationDays: null,
+  deliveryOnTime: null,
+};
+const historyAfterNoMemory = historyForNextGame(
+  [],
+  "bayesian_no_memory",
+  terminalHistory,
+);
+const nextGameAfterNoMemory = prepareBayesianCondition("full_memory", {
+  semanticProfile: "",
+  structuredHistory: historyAfterNoMemory,
+});
+check(
+  "completed no-memory result cannot enter the next game's history",
+  nextGameAfterNoMemory.history.length,
+  0,
+  0,
+);
+const historyAfterFullMemory = historyForNextGame(
+  historyAfterNoMemory,
+  "full_memory",
+  terminalHistory,
+);
+const nextGameAfterFullMemory = prepareBayesianCondition("full_memory", {
+  semanticProfile: "",
+  structuredHistory: historyAfterFullMemory,
+});
+check(
+  "completed full-memory result enters the next game's history",
+  nextGameAfterFullMemory.history.length,
+  1,
+  0,
+);
+check(
+  "unsuccessful full-memory result remains structured evidence",
+  nextGameAfterFullMemory.history[0]?.terminalOutcome,
+  "rejected",
+  0,
+);
+const responseSummary = summarizeResponseTimes([30, null, 90], 1);
+check("response summary counts samples", responseSummary.sampleCount, 2, 0);
+check("response summary averages deterministically", responseSummary.averageMinutes, 60, 0);
+check("response summary retains non-response", responseSummary.nonResponseCount, 1, 0);
 
 // ---- Manual experimental runner -------------------------------------------
 console.log("\nManual experimental runner state rules:");

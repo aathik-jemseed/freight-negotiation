@@ -18,6 +18,7 @@ import type {
   MatchedCaseSnapshot,
   MarketEstimate,
   NegotiationDecision,
+  ResponseTimeSummary,
 } from "../lib/negotiation/types";
 import { EXPERIMENTAL_CONDITIONS } from "../lib/negotiation/types";
 
@@ -120,10 +121,21 @@ export const experimentalRuns = pgTable(
     resultOutcome: negotiationOutcome("result_outcome"),
     openingRate: numeric("opening_rate"),
     finalRate: numeric("final_rate"),
+    totalConcession: numeric("total_concession"),
+    concessionPct: numeric("concession_pct"),
     rounds: integer("rounds"),
+    responseTimeSummary: jsonb("response_time_summary").$type<ResponseTimeSummary>(),
     // Manually recorded realised service duration. Kept separate from transit
     // estimates stated in carrier quotes.
     deliveryDurationDays: integer("delivery_duration_days"),
+    deliveryOnTime: boolean("delivery_on_time"),
+    serviceCancelled: boolean("service_cancelled"),
+    claimOrServiceFailure: boolean("claim_or_service_failure"),
+    unexpectedSurchargeAmount: numeric("unexpected_surcharge_amount"),
+    serviceOutcomeNotes: text("service_outcome_notes"),
+    serviceOutcomeRecordedAt: timestamp("service_outcome_recorded_at", {
+      withTimezone: true,
+    }),
     notes: text("notes"),
     startedAt: timestamp("started_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
@@ -217,6 +229,11 @@ export const carrierOutreach = pgTable("carrier_outreach", {
   repliedAt: timestamp("replied_at"),
   // Set once the negotiation for this outreach resolves. Null while in progress.
   negotiationOutcome: negotiationOutcome("negotiation_outcome"),
+  // Distinguishes a censored alternative from a carrier non-response when another
+  // carrier in the same live run is selected first.
+  closedBecauseSelected: boolean("closed_because_selected")
+    .notNull()
+    .default(false),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
@@ -278,9 +295,9 @@ export const negotiationRounds = pgTable("negotiation_rounds", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
-// One row per completed negotiation, written when a carrier is booked. Provides
-// the numeric priors (opening/accepted rates, concession, rounds, reliability)
-// that condition the Bayesian game constructed for the carrier's NEXT shipment.
+// One row per completed carrier negotiation, including unsuccessful outcomes.
+// Only full-memory runs write these rows, so they are the persistent structured
+// evidence used to construct the carrier's NEXT shipment game.
 export const carrierNegotiationOutcomes = pgTable(
   "carrier_negotiation_outcomes",
   {
@@ -288,20 +305,52 @@ export const carrierNegotiationOutcomes = pgTable(
     carrierId: uuid("carrier_id")
       .notNull()
       .references(() => carriers.id, { onDelete: "cascade" }),
-    outreachId: uuid("outreach_id")
-      .notNull()
-      .references(() => carrierOutreach.id, { onDelete: "cascade" }),
+    experimentalRunId: uuid("experimental_run_id").references(
+      () => experimentalRuns.id,
+      { onDelete: "cascade" },
+    ),
+    outreachId: uuid("outreach_id").references(() => carrierOutreach.id, {
+      onDelete: "cascade",
+    }),
     lane: text("lane").notNull(),
+    currency: text("currency"),
     openingRate: numeric("opening_rate"),
+    finalRate: numeric("final_rate"),
     acceptedRate: numeric("accepted_rate"),
     totalConcession: numeric("total_concession"),
     concessionPct: numeric("concession_pct"),
     rounds: integer("rounds").notNull(),
+    terminalOutcome: negotiationOutcome("terminal_outcome"),
+    responseTimeSummary: jsonb("response_time_summary").$type<ResponseTimeSummary>(),
     marketEvidenceUsed: boolean("market_evidence_used").notNull().default(false),
-    // Filled post-delivery; null until operational outcomes are known.
-    pickupOnTime: boolean("pickup_on_time"),
+    deliveryDurationDays: integer("delivery_duration_days"),
+    // Retains the original column name so existing prototype outcomes keep their
+    // on-time value while the application uses the broader delivery semantics.
+    deliveryOnTime: boolean("pickup_on_time"),
+    serviceCancelled: boolean("service_cancelled"),
+    claimOrServiceFailure: boolean("claim_or_service_failure"),
+    unexpectedSurchargeAmount: numeric("unexpected_surcharge_amount"),
+    serviceOutcomeNotes: text("service_outcome_notes"),
+    serviceOutcomeRecordedAt: timestamp("service_outcome_recorded_at", {
+      withTimezone: true,
+    }),
+    negotiationReflection: text("negotiation_reflection"),
+    negotiationReflectedAt: timestamp("negotiation_reflected_at", {
+      withTimezone: true,
+    }),
+    serviceReflection: text("service_reflection"),
+    serviceReflectedAt: timestamp("service_reflected_at", {
+      withTimezone: true,
+    }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
+  (table) => [
+    uniqueIndex("carrier_outcomes_outreach_idx").on(table.outreachId),
+    uniqueIndex("carrier_outcomes_run_carrier_idx").on(
+      table.experimentalRunId,
+      table.carrierId,
+    ),
+  ],
 );
 
 // Single-row app configuration (id is always SETTINGS_ID). Holds the user-editable
