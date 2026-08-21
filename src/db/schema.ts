@@ -86,6 +86,7 @@ export const outreachStatus = pgEnum("outreach_status", [
 
 export const replyIntent = pgEnum("reply_intent", [
   "quote",
+  "accept",
   "decline",
   "question",
   "other",

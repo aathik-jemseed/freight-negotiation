@@ -11,6 +11,7 @@ export const carrierReplyAgent = new Agent({
 
 Determine the outcome ("intent"):
 - "quote": The carrier provides a price/rate (with or without conditions).
+- "accept": The carrier explicitly accepts the latest rate offered by the shipper. If the carrier proposes a different rate, classify it as "quote" instead.
 - "decline": The carrier declines, passes, or has no capacity for the load.
 - "question": The carrier asks for more information before quoting, without giving a rate.
 - "other": Auto-replies, out-of-office, or content that doesn't fit the above.

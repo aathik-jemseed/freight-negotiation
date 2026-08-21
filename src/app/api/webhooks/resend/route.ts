@@ -11,6 +11,11 @@ import { mergeReplySummary } from "@/lib/reply-summary";
 import { runNegotiationTurn } from "@/lib/negotiation/run";
 import type { CurrentRoundEvidence } from "@/lib/negotiation/types";
 import { mayUpdatePersistentCarrierMemory } from "@/lib/negotiation/experiment";
+import {
+  bookCarrierOutreach,
+  closeCarrierOutreach,
+  findLastSentCounterofferRate,
+} from "@/lib/negotiation/lifecycle";
 
 type Reply = z.infer<typeof replySchema>;
 
@@ -20,7 +25,7 @@ export const runtime = "nodejs";
 const REPLY_TOKEN_RE = /^reply-([^@]+)@/i;
 
 const replySchema = z.object({
-  intent: z.enum(["quote", "decline", "question", "other"]),
+  intent: z.enum(["quote", "accept", "decline", "question", "other"]),
   quotedAmount: z.number().nullable(),
   currency: z.string().nullable(),
   transitDays: z.number().int().nullable(),
@@ -109,12 +114,17 @@ export async function POST(req: Request) {
     })
     .where(eq(carrierOutreach.id, outreach.id));
 
-  // If the carrier quoted a rate, run a negotiation turn: the agent decides the
-  // next move and drafts an accept/counter for human approval. The current reply
-  // is passed as observation evidence before it is written to persistent carrier
-  // memory, so it cannot leak into the carrier prior. Non-fatal: a failed turn must
-  // not fail the webhook.
-  if (reply.intent === "quote" && reply.quotedAmount != null) {
+  if (reply.intent === "accept") {
+    const acceptedRate = await findLastSentCounterofferRate(outreach.id);
+    if (acceptedRate != null) {
+      await bookCarrierOutreach(outreach.id, acceptedRate);
+    }
+  } else if (reply.intent === "decline") {
+    await closeCarrierOutreach(outreach.id, "rejected");
+  } else if (reply.intent === "quote" && reply.quotedAmount != null) {
+    // Quotes run the game and draft an accept/counter for human approval. The
+    // current reply is supplied before persistent memory is updated, preventing it
+    // from leaking into the carrier prior. A failed turn remains non-fatal.
     const evidence = buildCurrentRoundEvidence({
       reply,
       currentQuote: numberOrNull(summary.quotedAmount),
@@ -236,7 +246,7 @@ function buildCurrentRoundEvidence(args: {
     : null;
 
   return {
-    intent: args.reply.intent,
+    intent: "quote",
     currentQuote: args.currentQuote,
     previousQuote: args.previousQuote,
     concessionFromPreviousQuote: concession,

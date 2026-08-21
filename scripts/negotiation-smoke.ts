@@ -23,6 +23,10 @@ import {
   terminalOutcomeForCarrierResponse,
 } from "../src/lib/negotiation/manual-experiment";
 import {
+  isLiveDecisionActionable,
+  lastSentCounteroffer,
+} from "../src/lib/negotiation/lifecycle-rules";
+import {
   constructBayesianAudit,
   deriveMarketPrior,
 } from "../src/lib/negotiation/bayesian";
@@ -511,6 +515,68 @@ check(
     },
   ]),
   null,
+);
+
+// ---- Live email lifecycle --------------------------------------------------
+console.log("\nLive email lifecycle rules:");
+check(
+  "carrier acceptance uses the latest sent counteroffer",
+  lastSentCounteroffer([
+    {
+      status: "sent",
+      decision: { ...r1.decision, action: "counteroffer", proposedRate: 1240 },
+    },
+    {
+      status: "pending",
+      decision: { ...r1.decision, action: "counteroffer", proposedRate: 1260 },
+    },
+    {
+      status: "sent",
+      decision: { ...r1.decision, action: "counteroffer", proposedRate: 1280 },
+    },
+  ]),
+  1280,
+  0,
+);
+check(
+  "unsent counteroffer cannot be accepted",
+  lastSentCounteroffer([
+    {
+      status: "pending",
+      decision: { ...r1.decision, action: "counteroffer", proposedRate: 1280 },
+    },
+  ]),
+  null,
+);
+check(
+  "active pending live decision is actionable",
+  isLiveDecisionActionable({
+    roundStatus: "pending",
+    shipmentStatus: "negotiating",
+    runStatus: "in_progress",
+    outreachOutcome: null,
+  }),
+  true,
+);
+check(
+  "pending decision is stale after shipment booking",
+  isLiveDecisionActionable({
+    roundStatus: "pending",
+    shipmentStatus: "booked",
+    runStatus: "in_progress",
+    outreachOutcome: null,
+  }),
+  false,
+);
+check(
+  "pending decision is stale after its carrier closes",
+  isLiveDecisionActionable({
+    roundStatus: "pending",
+    shipmentStatus: "negotiating",
+    runStatus: "in_progress",
+    outreachOutcome: "expired",
+  }),
+  false,
 );
 
 // ---- Evaluation report calculations ---------------------------------------

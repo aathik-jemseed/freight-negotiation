@@ -134,7 +134,13 @@ export function NegotiationCard({
         toast.error(res.error);
         return;
       }
-      toast.success("Negotiation closed");
+      const nextCarrierName =
+        "nextCarrierName" in res ? res.nextCarrierName : null;
+      toast.success(
+        nextCarrierName
+          ? `Negotiation closed. Continue with ${nextCarrierName}.`
+          : "Negotiation closed. No unresolved carriers remain.",
+      );
       router.refresh();
     });
   }
@@ -237,7 +243,7 @@ export function NegotiationCard({
                 disabled={isPending}
               >
                 <XIcon />
-                Reject
+                {mode === "live" ? "Close & move next" : "Reject"}
               </Button>
             </>
           ) : (
@@ -248,7 +254,7 @@ export function NegotiationCard({
               disabled={isPending}
             >
               {mode === "live" ? <XIcon /> : <CheckIcon />}
-              {mode === "manual" ? "Approve & close" : "Close negotiation"}
+              {mode === "manual" ? "Approve & close" : "Close & move next"}
             </Button>
           )}
         </div>

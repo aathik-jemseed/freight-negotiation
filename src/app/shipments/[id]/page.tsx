@@ -30,6 +30,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { CarrierEmailThread } from "@/components/shipments/carrier-email-thread";
+import { CarrierLifecycleActions } from "@/components/shipments/carrier-lifecycle-actions";
 import {
   ManualExperimentRunner,
   StartExperimentalRunForm,
@@ -66,6 +67,7 @@ const intentVariant: Record<
   "default" | "secondary" | "destructive" | "outline"
 > = {
   quote: "default",
+  accept: "default",
   decline: "destructive",
   question: "secondary",
   other: "outline",
@@ -473,6 +475,7 @@ export default async function ShipmentDetailPage({
             <ul className="divide-y">
               {outreach.map((row) => {
                 const quote = formatQuote(row.quotedAmount, row.quotedCurrency);
+                const latestRound = latestRoundByOutreach.get(row.id);
                 return (
                   <li
                     key={row.id}
@@ -545,8 +548,12 @@ export default async function ShipmentDetailPage({
                       </div>
                     </div>
                     </div>
-                    {latestRoundByOutreach.has(row.id) ? (
-                      <NegotiationCard round={latestRoundByOutreach.get(row.id)!} />
+                    {row.negotiationOutcome == null &&
+                    latestRound?.status !== "pending" ? (
+                      <CarrierLifecycleActions outreachId={row.id} />
+                    ) : null}
+                    {latestRound ? (
+                       <NegotiationCard round={latestRound} />
                     ) : null}
                     <CarrierEmailThread
                       messages={messagesByOutreach.get(row.id) ?? []}

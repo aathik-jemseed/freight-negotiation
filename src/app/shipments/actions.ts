@@ -2,12 +2,11 @@
 
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/db";
 import {
-  carrierNegotiationOutcomes,
   carrierOutreach,
   carriers,
   experimentalRuns,
@@ -17,8 +16,6 @@ import {
 } from "@/db/schema";
 import type {
   Carrier,
-  CarrierOutreach,
-  NegotiationRound,
   Shipment,
 } from "@/db/schema";
 import {
@@ -40,11 +37,16 @@ import {
 import { NEGOTIATION_CONFIG } from "@/lib/negotiation/config";
 import {
   BARGAINING_SOLVER_ID,
-  mayUpdatePersistentCarrierMemory,
   prepareBayesianCondition,
 } from "@/lib/negotiation/experiment";
 import { deriveCommercialContext } from "@/lib/negotiation/limits";
 import { manualMarketEstimateFromShipment } from "@/lib/negotiation/market-estimate";
+import {
+  bookCarrierOutreach,
+  closeCarrierOutreach,
+  completeRunIfTerminal,
+} from "@/lib/negotiation/lifecycle";
+import { isLiveDecisionActionable } from "@/lib/negotiation/lifecycle-rules";
 import type {
   BayesianCondition,
   MatchedCaseSnapshot,
@@ -304,6 +306,7 @@ export async function contactCarriers(
         replyToken: token,
         resendEmailId,
         status: failed ? "failed" : "sent",
+        negotiationOutcome: failed ? "expired" : null,
         selectionRationale: frozenCarrier.selectionRationale,
       })
       .returning({ id: carrierOutreach.id });
@@ -322,15 +325,12 @@ export async function contactCarriers(
     .update(shipments)
     .set({ status: "negotiating" })
     .where(eq(shipments.id, shipmentId));
+  await completeRunIfTerminal(experimentalRun.id, shipmentId);
 
   revalidatePath(`/shipments/${shipmentId}`);
   revalidatePath("/");
 
   if (sent === 0) {
-    await db
-      .update(experimentalRuns)
-      .set({ status: "not_started", startedAt: null })
-      .where(eq(experimentalRuns.id, experimentalRun.id));
     return { error: "Failed to send emails to carriers" };
   }
   return { ok: true, contacted: sent };
@@ -646,16 +646,41 @@ export async function approveNegotiationDecision(
     .limit(1);
   if (!shipment || !carrier) return { error: "Shipment or carrier missing" };
 
+  const [experimentalRun] = outreach.experimentalRunId
+    ? await db
+        .select({ status: experimentalRuns.status })
+        .from(experimentalRuns)
+        .where(eq(experimentalRuns.id, outreach.experimentalRunId))
+        .limit(1)
+    : [null];
+  if (
+    !isLiveDecisionActionable({
+      roundStatus: round.status,
+      shipmentStatus: shipment.status,
+      runStatus: experimentalRun?.status ?? null,
+      outreachOutcome: outreach.negotiationOutcome,
+    })
+  ) {
+    return { error: "This decision is no longer actionable" };
+  }
+
   const settings = await getSettings();
 
   // Apply an edited rate, clamped to the authorised ceiling.
-  const finalDecision =
-    parsed.data.editedRate != null
-      ? {
-          ...decision,
-          proposedRate: Math.min(parsed.data.editedRate, decision.maxRate),
-        }
-      : decision;
+  const editedRate =
+    parsed.data.editedRate == null
+      ? null
+      : Math.min(parsed.data.editedRate, decision.maxRate);
+  const finalDecision = editedRate == null
+    ? decision
+    : {
+        ...decision,
+        action:
+          decision.action === "accept" && editedRate !== decision.proposedRate
+            ? ("counteroffer" as const)
+            : decision.action,
+        proposedRate: editedRate,
+      };
 
   const currency = round.marketEstimate?.currency ?? "GBP";
   const rendered = renderNegotiationEmail({
@@ -674,6 +699,18 @@ export async function approveNegotiationDecision(
     ? `reply-${outreach.replyToken}@${inboundDomain}`
     : undefined;
 
+  const [claimed] = await db
+    .update(negotiationRounds)
+    .set({ status: "approved", decision: finalDecision })
+    .where(
+      and(
+        eq(negotiationRounds.id, roundId),
+        eq(negotiationRounds.status, "pending"),
+      ),
+    )
+    .returning({ id: negotiationRounds.id });
+  if (!claimed) return { error: "This decision is no longer actionable" };
+
   try {
     const { error } = await resend.emails.send({
       from,
@@ -683,8 +720,12 @@ export async function approveNegotiationDecision(
       text: rendered.text,
       ...(replyTo ? { replyTo } : {}),
     });
-    if (error) return { error: "Failed to send email" };
+    if (error) {
+      await releaseNegotiationDecision(roundId);
+      return { error: "Failed to send email" };
+    }
   } catch {
+    await releaseNegotiationDecision(roundId);
     return { error: "Failed to send email" };
   }
 
@@ -703,10 +744,15 @@ export async function approveNegotiationDecision(
       draftSubject: rendered.subject,
       draftBody: rendered.text,
     })
-    .where(eq(negotiationRounds.id, roundId));
+    .where(
+      and(
+        eq(negotiationRounds.id, roundId),
+        eq(negotiationRounds.status, "approved"),
+      ),
+    );
 
   if (finalDecision.action === "accept") {
-    await bookOutreach(outreach, shipment, carrier, finalDecision.proposedRate);
+    await bookCarrierOutreach(outreach.id, finalDecision.proposedRate);
   }
 
   revalidatePath(`/shipments/${outreach.shipmentId}`);
@@ -728,170 +774,138 @@ export async function rejectNegotiationDecision(roundId: string) {
     return { error: "This decision is no longer actionable" };
   }
 
-  await db
-    .update(negotiationRounds)
-    .set({ status: "rejected" })
-    .where(eq(negotiationRounds.id, roundId));
-  await db
-    .update(carrierOutreach)
-    .set({ negotiationOutcome: "rejected" })
-    .where(eq(carrierOutreach.id, round.outreachId));
-
   const [outreach] = await db
-    .select({
-      shipmentId: carrierOutreach.shipmentId,
-      carrierId: carrierOutreach.carrierId,
-      experimentalRunId: carrierOutreach.experimentalRunId,
-    })
+    .select()
     .from(carrierOutreach)
     .where(eq(carrierOutreach.id, round.outreachId))
     .limit(1);
-  if (outreach) {
-    if (outreach.experimentalRunId) {
-      await completeRejectedRunIfTerminal(
-        outreach.experimentalRunId,
-        outreach.shipmentId,
-      );
-    }
-    revalidatePath(`/shipments/${outreach.shipmentId}`);
-    revalidatePath(`/carriers/${outreach.carrierId}`);
+  if (!outreach) return { error: "Outreach not found" };
+  const [shipment] = await db
+    .select({ status: shipments.status })
+    .from(shipments)
+    .where(eq(shipments.id, outreach.shipmentId))
+    .limit(1);
+  const [experimentalRun] = outreach.experimentalRunId
+    ? await db
+        .select({ status: experimentalRuns.status })
+        .from(experimentalRuns)
+        .where(eq(experimentalRuns.id, outreach.experimentalRunId))
+        .limit(1)
+    : [null];
+  if (
+    !shipment ||
+    !isLiveDecisionActionable({
+      roundStatus: round.status,
+      shipmentStatus: shipment.status,
+      runStatus: experimentalRun?.status ?? null,
+      outreachOutcome: outreach.negotiationOutcome,
+    })
+  ) {
+    return { error: "This decision is no longer actionable" };
   }
-  return { ok: true };
-}
 
-// Books the winning carrier and captures the structured learning outcome that
-// conditions this carrier's next negotiation.
-async function bookOutreach(
-  outreach: CarrierOutreach,
-  shipment: Shipment,
-  carrier: Carrier,
-  acceptedRate: number | null,
-) {
-  await db
-    .update(carrierOutreach)
-    .set({ negotiationOutcome: "agreed" })
-    .where(eq(carrierOutreach.id, outreach.id));
-  // Every other carrier in this run loses; the matched Bayesian arm is untouched.
-  await db
-    .update(carrierOutreach)
-    .set({ negotiationOutcome: "expired" })
+  const [rejected] = await db
+    .update(negotiationRounds)
+    .set({ status: "rejected" })
     .where(
       and(
-        outreach.experimentalRunId
-          ? eq(carrierOutreach.experimentalRunId, outreach.experimentalRunId)
-          : eq(carrierOutreach.shipmentId, shipment.id),
-        ne(carrierOutreach.id, outreach.id),
-        isNull(carrierOutreach.negotiationOutcome),
+        eq(negotiationRounds.id, roundId),
+        eq(negotiationRounds.status, "pending"),
       ),
-    );
-
-  const rounds = await db
-    .select()
-    .from(negotiationRounds)
-    .where(eq(negotiationRounds.outreachId, outreach.id))
-    .orderBy(asc(negotiationRounds.round));
-
-  const openingRate = firstCarrierQuote(rounds);
-  const totalConcession =
-    openingRate != null && acceptedRate != null
-      ? openingRate - acceptedRate
-      : null;
-  const concessionPct =
-    totalConcession != null && openingRate ? totalConcession / openingRate : null;
-  const marketEvidenceUsed = rounds.some(
-    (r) => r.marketEstimate?.evidenceType === "manual_portal",
-  );
-
-  if (outreach.experimentalRunId) {
-    await db
-      .update(experimentalRuns)
-      .set({
-        status: "completed",
-        resultCarrierId: carrier.id,
-        resultOutcome: "agreed",
-        openingRate: openingRate != null ? String(openingRate) : null,
-        finalRate: acceptedRate != null ? String(acceptedRate) : null,
-        rounds: rounds.length,
-        completedAt: new Date(),
-      })
-      .where(eq(experimentalRuns.id, outreach.experimentalRunId));
-  }
-
-  // The ablation must not train the persistent carrier model it is excluding.
-  if (mayUpdatePersistentCarrierMemory(outreach.condition)) {
-    await db.insert(carrierNegotiationOutcomes).values({
-      carrierId: carrier.id,
-      outreachId: outreach.id,
-      lane: `${shipment.origin} → ${shipment.destination}`,
-      openingRate: openingRate != null ? String(openingRate) : null,
-      acceptedRate: acceptedRate != null ? String(acceptedRate) : null,
-      totalConcession: totalConcession != null ? String(totalConcession) : null,
-      concessionPct: concessionPct != null ? String(concessionPct) : null,
-      rounds: rounds.length,
-      marketEvidenceUsed,
-      pickupOnTime: null,
-    });
-  }
-
-  await refreshShipmentStatus(shipment.id);
-}
-
-async function completeRejectedRunIfTerminal(
-  experimentalRunId: string,
-  shipmentId: string,
-) {
-  const outreach = await db
-    .select({ outcome: carrierOutreach.negotiationOutcome })
-    .from(carrierOutreach)
-    .where(eq(carrierOutreach.experimentalRunId, experimentalRunId));
-  if (outreach.length === 0 || outreach.some((row) => row.outcome == null)) return;
-
-  const rounds = await db
-    .select({ id: negotiationRounds.id })
-    .from(negotiationRounds)
-    .innerJoin(
-      carrierOutreach,
-      eq(negotiationRounds.outreachId, carrierOutreach.id),
     )
-    .where(eq(carrierOutreach.experimentalRunId, experimentalRunId));
-  await db
-    .update(experimentalRuns)
-    .set({
-      status: "completed",
-      resultOutcome: "rejected",
-      rounds: rounds.length,
-      completedAt: new Date(),
-    })
-    .where(eq(experimentalRuns.id, experimentalRunId));
-  await refreshShipmentStatus(shipmentId);
-}
+    .returning({ id: negotiationRounds.id });
+  if (!rejected) return { error: "This decision is no longer actionable" };
 
-async function refreshShipmentStatus(shipmentId: string) {
-  const runs = await db
-    .select({
-      condition: experimentalRuns.condition,
-      status: experimentalRuns.status,
-      outcome: experimentalRuns.resultOutcome,
-    })
-    .from(experimentalRuns)
-    .where(eq(experimentalRuns.shipmentId, shipmentId));
-  const bayesianRuns = runs.filter(
-    (run) => run.condition !== "incumbent_baseline",
+  const closed = await closeCarrierOutreach(
+    round.outreachId,
+    round.decision?.action === "escalate" ? "expired" : "rejected",
   );
-  const allComplete =
-    bayesianRuns.length === 2 &&
-    bayesianRuns.every((run) => run.status === "completed");
-  const status = allComplete
-    ? bayesianRuns.some((run) => run.outcome === "agreed")
-      ? "booked"
-      : "cancelled"
-    : "negotiating";
-  await db.update(shipments).set({ status }).where(eq(shipments.id, shipmentId));
+  const nextCarrierName = closed ? await findNextUnresolvedCarrier(closed) : null;
+  revalidatePath(`/shipments/${outreach.shipmentId}`);
+  revalidatePath(`/carriers/${outreach.carrierId}`);
+  revalidatePath("/");
+  return { ok: true, nextCarrierName };
 }
 
-function firstCarrierQuote(rounds: NegotiationRound[]): number | null {
-  for (const r of rounds) {
-    if (r.carrierQuote != null) return Number(r.carrierQuote);
+export async function closeCarrierAndMoveNext(outreachId: string) {
+  return closeCarrierAndFindNext(outreachId, "rejected");
+}
+
+export async function markCarrierNoResponse(outreachId: string) {
+  return closeCarrierAndFindNext(outreachId, "expired");
+}
+
+async function closeCarrierAndFindNext(
+  outreachId: string,
+  outcome: "rejected" | "expired",
+) {
+  if (!z.uuid().safeParse(outreachId).success) return { error: "Invalid outreach" };
+  const closed = await closeCarrierOutreach(outreachId, outcome);
+  if (!closed) return { error: "Outreach not found" };
+  if (!closed.changed) return { error: "This carrier is already closed" };
+
+  const nextCarrierName = await findNextUnresolvedCarrier(closed);
+  revalidatePath(`/shipments/${closed.shipmentId}`);
+  revalidatePath(`/carriers/${closed.carrierId}`);
+  revalidatePath("/");
+  return { ok: true, nextCarrierName };
+}
+
+async function findNextUnresolvedCarrier(closed: {
+  shipmentId: string;
+  carrierId: string;
+  experimentalRunId: string | null;
+  condition: BayesianCondition | "incumbent_baseline";
+}) {
+  const [shipment] = await db
+    .select({ matchedCaseSnapshot: shipments.matchedCaseSnapshot })
+    .from(shipments)
+    .where(eq(shipments.id, closed.shipmentId))
+    .limit(1);
+  const scope = closed.experimentalRunId
+    ? eq(carrierOutreach.experimentalRunId, closed.experimentalRunId)
+    : and(
+        eq(carrierOutreach.shipmentId, closed.shipmentId),
+        eq(carrierOutreach.condition, closed.condition),
+      );
+  const unresolved = await db
+    .select({
+      carrierId: carrierOutreach.carrierId,
+      carrierName: carriers.name,
+      status: carrierOutreach.status,
+      outcome: carrierOutreach.negotiationOutcome,
+    })
+    .from(carrierOutreach)
+    .innerJoin(carriers, eq(carrierOutreach.carrierId, carriers.id))
+    .where(scope);
+  const available = new Map(
+    unresolved
+      .filter((row) => row.status !== "failed" && row.outcome == null)
+      .map((row) => [row.carrierId, row.carrierName]),
+  );
+  const orderedIds = shipment?.matchedCaseSnapshot?.carriers.map(
+    (carrier) => carrier.carrierId,
+  ) ?? [...available.keys()];
+  const currentIndex = orderedIds.indexOf(closed.carrierId);
+  const nextIds = [
+    ...orderedIds.slice(currentIndex + 1),
+    ...orderedIds.slice(0, Math.max(0, currentIndex)),
+  ];
+  for (const carrierId of nextIds) {
+    const carrierName = available.get(carrierId);
+    if (carrierName) return carrierName;
   }
   return null;
+}
+
+async function releaseNegotiationDecision(roundId: string) {
+  await db
+    .update(negotiationRounds)
+    .set({ status: "pending" })
+    .where(
+      and(
+        eq(negotiationRounds.id, roundId),
+        eq(negotiationRounds.status, "approved"),
+      ),
+    );
 }

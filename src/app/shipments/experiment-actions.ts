@@ -321,16 +321,28 @@ export async function approveExperimentalDecision(
   const context = await loadDecisionContext(responseId);
   if (!context) return { error: "Decision not found" };
   const { response, run, shipment, carrier } = context;
-  if (run.status !== "in_progress" || response.decisionStatus !== "pending") {
+  if (
+    shipment.status === "booked" ||
+    shipment.status === "cancelled" ||
+    run.status !== "in_progress" ||
+    response.decisionStatus !== "pending"
+  ) {
     return { error: "This decision is no longer actionable" };
   }
   if (!response.decision) return { error: "Decision audit is missing" };
 
   const decision = applyEditedRate(response.decision, parsed.data.editedRate);
-  await db
+  const [approved] = await db
     .update(experimentalRunResponses)
     .set({ decision, decisionStatus: "approved" })
-    .where(eq(experimentalRunResponses.id, response.id));
+    .where(
+      and(
+        eq(experimentalRunResponses.id, response.id),
+        eq(experimentalRunResponses.decisionStatus, "pending"),
+      ),
+    )
+    .returning({ id: experimentalRunResponses.id });
+  if (!approved) return { error: "This decision is no longer actionable" };
 
   const outcome = terminalOutcomeForApprovedDecision(decision.action);
   if (outcome) {
@@ -352,14 +364,26 @@ export async function rejectExperimentalDecision(responseId: string) {
   const context = await loadDecisionContext(responseId);
   if (!context) return { error: "Decision not found" };
   const { response, run, shipment, carrier } = context;
-  if (run.status !== "in_progress" || response.decisionStatus !== "pending") {
+  if (
+    shipment.status === "booked" ||
+    shipment.status === "cancelled" ||
+    run.status !== "in_progress" ||
+    response.decisionStatus !== "pending"
+  ) {
     return { error: "This decision is no longer actionable" };
   }
 
-  await db
+  const [rejected] = await db
     .update(experimentalRunResponses)
     .set({ decisionStatus: "rejected" })
-    .where(eq(experimentalRunResponses.id, response.id));
+    .where(
+      and(
+        eq(experimentalRunResponses.id, response.id),
+        eq(experimentalRunResponses.decisionStatus, "pending"),
+      ),
+    )
+    .returning({ id: experimentalRunResponses.id });
+  if (!rejected) return { error: "This decision is no longer actionable" };
   await completeRun({
     runId: run.id,
     shipmentId: shipment.id,

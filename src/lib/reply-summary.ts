@@ -3,7 +3,7 @@ import type { CarrierOutreach } from "@/db/schema";
 // The classified/extracted shape of a single inbound reply (matches the webhook's
 // `replySchema` / `carrierReplyAgent` output).
 export type ReplyExtract = {
-  intent: "quote" | "decline" | "question" | "other";
+  intent: "quote" | "accept" | "decline" | "question" | "other";
   quotedAmount: number | null;
   currency: string | null;
   transitDays: number | null;
@@ -36,8 +36,8 @@ export function mergeReplySummary(
 
   const intent: OutreachSummary["intent"] = hasNewQuote
     ? "quote"
-    : reply.intent === "decline"
-      ? "decline"
+    : reply.intent === "accept" || reply.intent === "decline"
+      ? reply.intent
       : quotedAmount != null
         ? "quote"
         : reply.intent;

@@ -16,6 +16,8 @@ import { getCompetingQuotes } from "@/lib/negotiation/market";
 import { manualMarketEstimateFromShipment } from "@/lib/negotiation/market-estimate";
 import { loadStructuredCarrierHistory } from "@/lib/experiments";
 import { prepareBayesianCondition } from "@/lib/negotiation/experiment";
+import { NEGOTIATION_CONFIG } from "@/lib/negotiation/config";
+import { closeCarrierOutreach } from "@/lib/negotiation/lifecycle";
 import type {
   BayesianAudit,
   BayesianCondition,
@@ -176,6 +178,7 @@ export async function runNegotiationTurn(
     .where(eq(shipments.id, outreach.shipmentId))
     .limit(1);
   if (!shipment) return null;
+  if (shipment.status === "booked" || shipment.status === "cancelled") return null;
 
   if (outreach.condition === "incumbent_baseline") return null;
   if (outreach.experimentalRunId) {
@@ -209,6 +212,13 @@ export async function runNegotiationTurn(
     .where(eq(negotiationRounds.outreachId, outreachId))
     .orderBy(desc(negotiationRounds.round))
     .limit(1);
+  const maxRounds =
+    shipment.matchedCaseSnapshot?.negotiationConfig.maxRounds ??
+    NEGOTIATION_CONFIG.maxRounds;
+  if ((previousRound?.round ?? 0) >= maxRounds) {
+    await closeCarrierOutreach(outreach.id, "expired");
+    return null;
+  }
   const round = (previousRound?.round ?? 0) + 1;
   const previousBayesianAudit = previousRound?.gameParams?.bayesian;
   const previousQuote = numberOrNull(previousRound?.carrierQuote ?? null);
@@ -217,7 +227,7 @@ export async function runNegotiationTurn(
     createFallbackEvidence({
       carrierQuote,
       previousQuote,
-      intent: outreach.intent ?? "quote",
+      intent: outreach.intent === "quote" ? "quote" : "other",
       notes: outreach.replyNotes,
       transitDays: outreach.transitDays,
     });
@@ -257,6 +267,36 @@ export async function runNegotiationTurn(
     round,
   });
   if (!constructed) return null;
+
+  // Game construction can involve model calls. Re-check terminal state before
+  // persisting so a decline, timeout, or booking that happened meanwhile wins.
+  const [currentOutreach] = await db
+    .select({ outcome: carrierOutreach.negotiationOutcome })
+    .from(carrierOutreach)
+    .where(eq(carrierOutreach.id, outreachId))
+    .limit(1);
+  const [currentShipment] = await db
+    .select({ status: shipments.status })
+    .from(shipments)
+    .where(eq(shipments.id, shipment.id))
+    .limit(1);
+  if (
+    !currentOutreach ||
+    currentOutreach.outcome != null ||
+    !currentShipment ||
+    currentShipment.status === "booked" ||
+    currentShipment.status === "cancelled"
+  ) {
+    return null;
+  }
+  if (outreach.experimentalRunId) {
+    const [currentRun] = await db
+      .select({ status: experimentalRuns.status })
+      .from(experimentalRuns)
+      .where(eq(experimentalRuns.id, outreach.experimentalRunId))
+      .limit(1);
+    if (currentRun?.status !== "in_progress") return null;
+  }
 
   // A carrier reply that lands while an earlier decision is still awaiting approval
   // supersedes it — only the latest turn is actionable.
