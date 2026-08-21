@@ -32,6 +32,13 @@ export type ObservationLikelihoods = TypeBelief;
 export type Posterior = TypeBelief;
 export type AcceptanceProbabilitiesByCarrierType = TypeBelief;
 
+export type PriorNegotiationTurn = {
+  round: number;
+  carrierQuote: number;
+  systemAction: "accept" | "counteroffer" | "reject" | "escalate" | null;
+  systemRate: number | null;
+};
+
 // Structured evidence from the single carrier reply that caused this round.
 // Keeping it separate from cross-shipment memory prevents the current observation
 // being counted once in the prior and again in the Bayesian update.
@@ -44,6 +51,9 @@ export type CurrentRoundEvidence = {
   notes: string | null;
   transitDays: number | null;
   responseLatencyMinutes: number | null;
+  // Compact h(k): prior carrier quotes and the shipper actions actually approved
+  // in this negotiation. The current reply remains in the fields above.
+  priorTurns: PriorNegotiationTurn[];
 };
 
 export type TypeConditionedAcceptanceProbabilities = Record<
@@ -85,6 +95,7 @@ export type CompetingQuote = {
   rate: number;
   currency: string;
   reliability: number | null; // on-time pickup probability 0..1 when known
+  transitDays?: number | null;
 };
 
 // Commercial limits for this shipment, auto-derived from the market estimate.
@@ -96,6 +107,9 @@ export type CommercialContext = {
 };
 
 export type StructuredCarrierHistory = {
+  // Completion time supports the constructor's recency confidence judgement.
+  // Optional because version-1 snapshots created before this field remain valid.
+  observedAt?: string;
   lane: string;
   currency: string | null;
   openingRate: number | null;
@@ -139,6 +153,13 @@ export type MatchedCaseSnapshot = {
   commercial: CommercialContext;
   negotiationConfig: NegotiationConfig;
   solverId: string;
+  constructorId?: string;
+  // Carrier-facing style is held fixed across the two Bayesian arms. Optional
+  // because existing frozen snapshots predate this protocol field.
+  communication?: {
+    writingStyle: string;
+    signOffName: string;
+  };
   carriers: Array<{
     carrierId: string;
     semanticProfile: string;
@@ -158,6 +179,9 @@ export type GameParams = {
   reservationRate: { mean: number; sd: number };
   concessionTendency: number; // expected fractional concession per round, e.g. 0.051
   serviceRisk: number; // P(cancellation / service failure), 0..1
+  // Memory-conditioned expected operational delay, distinct from a quoted
+  // transit time that breaches the shipment's hard maximum.
+  expectedDelayDays?: number;
   memoryConfidence: number; // weight w(i,t) on carrier memory vs market prior, 0..1
   // Estimated value of NOT closing this round — V(k+1) in the spec: the expected
   // payoff of carrying the game forward (countering again or switching to an

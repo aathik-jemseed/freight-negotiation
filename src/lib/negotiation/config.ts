@@ -40,7 +40,8 @@ export const NEGOTIATION_CONFIG = {
   roundCost: 5,
 
   // --- Finite horizon -----------------------------------------------------------
-  // Permitted number of counter rounds before the agent must accept-or-walk.
+  // Permitted bargaining turns. At k=K a counteroffer is valued against the
+  // terminal disagreement value, and a non-accepting response ends the game.
   maxRounds: 5,
   // How many candidate counteroffers to spread between target and the carrier quote.
   candidateCount: 3,

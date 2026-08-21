@@ -71,6 +71,7 @@ export async function GET(request: Request) {
     "market_observed_at",
     "inputs_frozen_at",
     "solver_id",
+    "constructor_id",
     "candidate_count",
     "max_rounds",
     "lambda_cancel",
@@ -135,6 +136,7 @@ export async function GET(request: Request) {
       snapshot?.market.observedAt ?? shipment.marketObservedAt?.toISOString(),
       shipment.inputsFrozenAt?.toISOString(),
       snapshot?.solverId,
+      snapshot?.constructorId,
       snapshot?.negotiationConfig.candidateCount,
       snapshot?.negotiationConfig.maxRounds,
       snapshot?.negotiationConfig.lambdaCancel,
@@ -143,7 +145,7 @@ export async function GET(request: Request) {
       run.resultOutcome,
       carrierName,
       run.openingRate,
-      run.finalRate,
+      metrics.finalRate,
       run.totalConcession,
       run.concessionPct,
       metrics.agreement,
@@ -264,8 +266,12 @@ async function exportDecisionAudit(shipmentId: string | null) {
     "round",
     "created_at",
     "audit_version",
+    "solver_id",
+    "constructor_id",
     "evaluated_at",
     "carrier_quote",
+    "round_evidence",
+    "memory_evidence",
     "market_evidence",
     "carrier_prior",
     "market_prior",
@@ -290,6 +296,16 @@ async function exportDecisionAudit(shipmentId: string | null) {
   ];
   const body = rows.map((row) => {
     const bayesian = row.gameParams?.bayesian;
+    const frozenCarrier = row.snapshot?.carriers.find(
+      (carrier) => carrier.carrierId === row.carrierId,
+    );
+    const memoryEvidence =
+      row.condition === "full_memory"
+        ? {
+            semanticProfile: frozenCarrier?.semanticProfile ?? "",
+            structuredHistory: frozenCarrier?.structuredHistory ?? [],
+          }
+        : { semanticProfile: "", structuredHistory: [] };
     const limits = {
       maxRate: row.decision?.maxRate ?? null,
       targetRate: row.snapshot?.commercial.targetRate ?? null,
@@ -312,8 +328,12 @@ async function exportDecisionAudit(shipmentId: string | null) {
       (row.decisionStatus === "approved" || row.decisionStatus === "sent")
         ? "legacy_pre_immutable"
         : "immutable_recommendation_v1",
+      row.snapshot?.solverId,
+      row.snapshot?.constructorId,
       row.gameParams?.evaluatedAt,
       row.carrierQuote,
+      bayesian?.evidence,
+      memoryEvidence,
       row.marketEstimate,
       bayesian?.carrierPrior,
       bayesian?.marketPrior,

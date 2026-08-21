@@ -1,11 +1,13 @@
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
 
+import { isSafeGeneratedEmailProse } from "../../lib/email/generated-prose";
 import {
   constructBayesianAudit,
   deriveMarketPrior,
 } from "../../lib/negotiation/bayesian";
 import { deriveCommercialContext } from "../../lib/negotiation/limits";
+import { estimateExpectedDelayDays } from "../../lib/negotiation/learning";
 import { resolveMarketEstimate } from "../../lib/negotiation/market-estimate";
 import {
   buildCandidateRates,
@@ -76,6 +78,18 @@ const currentRoundEvidenceSchema = z.object({
   notes: z.string().nullable(),
   transitDays: z.number().int().positive().nullable(),
   responseLatencyMinutes: z.number().nonnegative().nullable(),
+  priorTurns: z
+    .array(
+      z.object({
+        round: z.number().int().positive(),
+        carrierQuote: z.number().positive(),
+        systemAction: z
+          .enum(["accept", "counteroffer", "reject", "escalate"])
+          .nullable(),
+        systemRate: z.number().positive().nullable(),
+      }),
+    )
+    .default([]),
 });
 
 const typeConditionedAcceptanceSchema = z.record(
@@ -106,6 +120,7 @@ const gameParamsSchema = z.object({
   reservationRate: z.object({ mean: z.number(), sd: z.number().positive() }),
   concessionTendency: probabilitySchema,
   serviceRisk: probabilitySchema,
+  expectedDelayDays: z.number().nonnegative().optional(),
   memoryConfidence: probabilitySchema,
   continuationValue: z.number(),
   disagreementValue: z.number(),
@@ -167,6 +182,7 @@ const euRowSchema = z.object({
 });
 
 const historyItemSchema = z.object({
+  observedAt: z.string().optional(),
   lane: z.string(),
   currency: z.string().nullable().optional(),
   openingRate: z.number().nullable(),
@@ -198,6 +214,7 @@ const competingQuoteSchema = z.object({
   rate: z.number(),
   currency: z.string(),
   reliability: z.number().nullable(),
+  transitDays: z.number().int().positive().nullable().optional(),
 });
 
 // One schema threaded through every step: the seed is provided by the caller;
@@ -217,6 +234,8 @@ const contextSchema = z.object({
     requiredMaxTransitDays: z.number().int().positive().nullable(),
   }),
   condition: z.enum(["bayesian_no_memory", "full_memory"]),
+  evidenceReferenceAt: z.string(),
+  communicationProfile: z.string(),
   profile: z.string(),
   history: z.array(historyItemSchema),
   competingQuotes: z.array(competingQuoteSchema),
@@ -316,7 +335,7 @@ const constructGame = createStep({
     const previousAudit = ctx.previousBayesianAudit;
     const marketPrior =
       previousAudit?.marketPrior ??
-      deriveMarketPrior(ctx.currentRoundEvidence.currentQuote, marketEstimate);
+      deriveMarketPrior();
     const carrierPrior =
       ctx.condition === "bayesian_no_memory"
         ? marketPrior
@@ -342,6 +361,10 @@ const constructGame = createStep({
       reservationRate: raw.reservationRate,
       concessionTendency: raw.concessionTendency,
       serviceRisk: raw.serviceRisk,
+      expectedDelayDays: estimateExpectedDelayDays(
+        ctx.history,
+        ctx.shipment.requiredMaxTransitDays,
+      ),
       memoryConfidence: audit.memoryConfidenceWeight,
       continuationValue: raw.continuationValue,
       disagreementValue: calculateDisagreementValue({
@@ -349,6 +372,7 @@ const constructGame = createStep({
         maxRate: commercial.maxRate,
         currency: marketEstimate.currency,
         competingQuotes: ctx.competingQuotes,
+        requiredMaxTransitDays: ctx.shipment.requiredMaxTransitDays,
         config: ctx.negotiationConfig,
       }),
       acceptanceProbabilities: marginalizedAcceptanceProbabilities,
@@ -380,7 +404,7 @@ const decide = createStep({
       round: ctx.round,
       params: ctx.gameParams,
       pickupDate: ctx.shipment.pickupDate,
-      hasAlternative: ctx.hasAlternative,
+      hasAlternative: ctx.gameParams.disagreementValue > 0,
       carrierTransitDays: ctx.currentRoundEvidence.transitDays,
       requiredMaxTransitDays: ctx.shipment.requiredMaxTransitDays,
       evaluatedAt: ctx.gameParams.evaluatedAt,
@@ -413,10 +437,13 @@ const draftResponse = createStep({
           },
         })
         .then((r) => r.object);
+      const opening = prose.opening?.trim() ?? "";
+      const closing = prose.closing?.trim() ?? "";
+      if (!isSafeGeneratedEmailProse(opening, closing)) return ctx;
       return {
         ...ctx,
-        draftOpening: prose.opening?.trim() ?? "",
-        draftClosing: prose.closing?.trim() ?? "",
+        draftOpening: opening,
+        draftClosing: closing,
       };
     } catch {
       // Fall back to the renderer's default prose if drafting fails.
@@ -449,7 +476,7 @@ function buildGamePrompt(
           (h) => {
             const result = h.terminalOutcome ?? "agreed";
             const response = h.responseTimeSummary;
-            return `- ${h.lane}: ${result}, rates in ${h.currency ?? "unknown currency"}, opened ${fmt(h.openingRate)}, final ${fmt(
+            return `- ${h.lane}${h.observedAt ? ` (completed ${h.observedAt})` : ""}: ${result}, rates in ${h.currency ?? "unknown currency"}, opened ${fmt(h.openingRate)}, final ${fmt(
               h.finalRate ?? h.acceptedRate,
             )}${h.totalConcession == null ? "" : ` (total concession ${h.totalConcession}${h.concessionPct == null ? "" : `, ${(h.concessionPct * 100).toFixed(1)}%`})`}, ${h.rounds} round(s)${response == null ? "" : `, responses ${response.sampleCount}${response.averageMinutes == null ? "" : ` averaging ${response.averageMinutes.toFixed(1)} min`}${response.minimumMinutes == null || response.maximumMinutes == null ? "" : ` (range ${response.minimumMinutes.toFixed(1)}-${response.maximumMinutes.toFixed(1)} min)`}`}${response?.nonResponseCount ? `, ${response.nonResponseCount} non-response(s)` : ""}${h.marketEvidenceUsed ? ", market evidence used" : ""}${h.deliveryDurationDays == null ? "" : `, delivered in ${h.deliveryDurationDays} day(s)`}${h.deliveryOnTime == null ? "" : h.deliveryOnTime ? ", on-time" : ", late"}${h.serviceCancelled ? ", service cancelled" : ""}${h.claimOrServiceFailure ? ", claim/service failure" : ""}${h.unexpectedSurchargeAmount == null ? "" : `, unexpected surcharge ${h.unexpectedSurchargeAmount}`}`;
           },
@@ -468,6 +495,7 @@ function buildGamePrompt(
 
   return `CARRIER: ${ctx.carrier.name}
 Round: ${ctx.round}
+Evidence reference time: ${ctx.evidenceReferenceAt}
 
 CARRIER PROFILE (working memory):
 ${ctx.profile?.trim() || "(no profile yet)"}
@@ -503,6 +531,18 @@ CURRENT ROUND EVIDENCE (observation only; do not include it in carrierPrior):
 - Transit time: ${ctx.currentRoundEvidence.transitDays == null ? "n/a" : `${ctx.currentRoundEvidence.transitDays} day(s)`}
 - Response latency: ${ctx.currentRoundEvidence.responseLatencyMinutes == null ? "n/a" : `${ctx.currentRoundEvidence.responseLatencyMinutes.toFixed(1)} minutes`}
 
+PRIOR TURNS IN THIS NEGOTIATION h(k):
+${
+    ctx.currentRoundEvidence.priorTurns.length
+      ? ctx.currentRoundEvidence.priorTurns
+          .map(
+            (turn) =>
+              `- Round ${turn.round}: carrier quote ${turn.carrierQuote}; approved shipper action ${turn.systemAction ?? "none"}${turn.systemRate == null ? "" : ` at ${turn.systemRate}`}`,
+          )
+          .join("\n")
+      : "(first round)"
+  }
+
 CANDIDATE COUNTEROFFER RATES (estimate P(accept | rate, type) for EACH exact rate and EACH carrier type): ${candidateRates.join(", ")}
 
 Estimate the game parameters G(i,t) for this carrier this round.`;
@@ -519,7 +559,7 @@ ${ctx.writingStyle}
 
 Carrier: ${ctx.carrier.name}${ctx.carrier.contactName ? ` (contact: ${ctx.carrier.contactName})` : ""}
 Carrier profile:
-${ctx.profile?.trim() || "(no profile yet)"}
+${ctx.communicationProfile?.trim() || "(no profile yet)"}
 
 Lane (high level only): ${ctx.shipment.origin} → ${ctx.shipment.destination}
 
@@ -528,11 +568,6 @@ DISCLOSURE POLICY:
 - Market: ${decision.marketDisclosure}
 - Relationship: ${decision.relationshipSignal}
 - Urgency: ${decision.urgencyDisclosure}
-Market range you may reference (never name a competitor, never state a number): ${
-    ctx.marketEstimate
-      ? `${ctx.marketEstimate.currency} ${ctx.marketEstimate.low}–${ctx.marketEstimate.high}`
-      : "n/a"
-  }
 
 Write the opening and closing prose for the reply. The exact rate is added automatically on its own line — do NOT mention any number.`;
 }

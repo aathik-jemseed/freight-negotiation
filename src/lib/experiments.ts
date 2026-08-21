@@ -92,6 +92,7 @@ export async function loadStructuredCarrierHistory(carrierId: string) {
     .orderBy(desc(carrierNegotiationOutcomes.createdAt));
 
   return rows.map((row) => ({
+    observedAt: row.createdAt.toISOString(),
     lane: row.lane,
     currency: row.currency,
     openingRate: row.openingRate != null ? Number(row.openingRate) : null,

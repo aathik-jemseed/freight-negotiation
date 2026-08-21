@@ -58,6 +58,8 @@ Create the relevant carriers first, then open the shipment detail page.
 
 For the preferred manual evaluation mode, enter each observed quote, transit time, response latency, and notes. Review the generated recommendation, optionally edit the rate within the authorised ceiling, and approve or reject it. Then record the next quote, carrier acceptance, decline, or non-response. Human edits are stored as overrides without changing the original recommendation or expected-utility rationale.
 
+For primary dissertation data, approve recommendations unchanged. Treat an edited rate or a rejected recommendation as a protocol deviation and exclude that case from the primary autonomous-system comparison; the decision audit CSV identifies both. Before starting each matched case, also confirm manually that the selected carrier can meet equipment, capacity, and contractual requirements not represented by the prototype's structured shipment fields.
+
 Live email mode sends RFQs through Resend, classifies replies through the webhook, and pauses at the same human approval point before any accept or counteroffer is sent. Configure the Resend webhook to post to `/api/webhooks/resend`. The first Bayesian run fixes the execution mode, and the second condition must use the same mode.
 
 After an agreement, enter realised delivery and service outcomes where available. Only completed full-memory outcomes are eligible to update persistent carrier memory for later shipments.
@@ -79,6 +81,8 @@ Use the **Evaluation** page or shipment detail page to download:
 pnpm exec tsc --noEmit
 pnpm lint
 pnpm negotiation:smoke
+pnpm bayesian:smoke
+pnpm evaluation:smoke
 ```
 
-The smoke suite covers prior normalisation, linear pooling, Bayesian updating, type-marginal acceptance, utility penalties, terminal disagreement value, hard ceilings, no-memory isolation, savings formulas, counteroffer acceptance, human overrides, and reflection eligibility.
+The smoke suites cover prior normalisation, linear pooling, Bayesian updating, type-marginal acceptance, utility penalties, terminal disagreement value, hard constraints, no-memory isolation, matched-condition evaluation, savings formulas, counteroffer acceptance, human overrides, and reflection eligibility.

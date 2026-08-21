@@ -41,29 +41,14 @@ export function expectedUtility(args: {
   );
 }
 
-// Combined operational-risk cost for the payoff, from the estimated service risk
-// and any expected delay (delay defaults to 0 unless transit slippage is known).
+// Combined operational-risk cost for the payoff, from memory-conditioned service
+// risk and expected operational delay.
 export function operationalRiskCost(
   serviceRisk: number,
   expectedDelayDays: number,
   config: NegotiationConfig = NEGOTIATION_CONFIG,
 ): number {
   return serviceRisk * config.lambdaCancel + expectedDelayDays * config.lambdaDelay;
-}
-
-export function calculateExpectedDelayDays(
-  carrierTransitDays: number | null | undefined,
-  requiredMaxTransitDays: number | null | undefined,
-): number {
-  if (
-    carrierTransitDays == null ||
-    requiredMaxTransitDays == null ||
-    !Number.isFinite(carrierTransitDays) ||
-    !Number.isFinite(requiredMaxTransitDays)
-  ) {
-    return 0;
-  }
-  return Math.max(0, carrierTransitDays - requiredMaxTransitDays);
 }
 
 // The terminal fallback uses only real, comparable and commercially feasible
@@ -73,6 +58,7 @@ export function calculateDisagreementValue(args: {
   maxRate: number;
   currency: string;
   competingQuotes: CompetingQuote[];
+  requiredMaxTransitDays?: number | null;
   config?: NegotiationConfig;
 }): number {
   const config = args.config ?? NEGOTIATION_CONFIG;
@@ -83,7 +69,10 @@ export function calculateDisagreementValue(args: {
     if (
       quote.currency.toUpperCase() !== currency ||
       quote.rate > args.maxRate ||
-      quote.rate <= 0
+      quote.rate <= 0 ||
+      (args.requiredMaxTransitDays != null &&
+        (quote.transitDays == null ||
+          quote.transitDays > args.requiredMaxTransitDays))
     ) {
       continue;
     }
@@ -111,15 +100,22 @@ export function buildCandidateRates(
   maxRate: number,
   config: NegotiationConfig = NEGOTIATION_CONFIG,
 ): number[] {
-  const top = Math.min(maxRate, carrierQuote - config.rateRounding);
+  const top = floorToIncrement(
+    Math.min(maxRate, carrierQuote - config.rateRounding),
+    config,
+  );
+  if (top <= 0) return [];
   if (top <= targetRate) {
-    return [Math.min(targetRate, maxRate)];
+    return [top];
   }
   const n = Math.max(1, config.candidateCount);
   const rates: number[] = [];
   for (let i = 0; i < n; i++) {
     const t = n === 1 ? 0 : i / (n - 1);
-    const rate = round(targetRate + t * (top - targetRate), config);
+    const rate = Math.min(
+      top,
+      round(targetRate + t * (top - targetRate), config),
+    );
     if (!rates.includes(rate)) rates.push(rate);
   }
   return rates;
@@ -149,24 +145,28 @@ export function selectAction(input: SelectActionInput): {
   const config = input.config ?? NEGOTIATION_CONFIG;
   const { params, revenue, maxRate, round: k, carrierQuote } = input;
   const roundsExhausted = k >= config.maxRounds;
+  const hardConstraintReason =
+    k > config.maxRounds
+      ? "the authorised bargaining horizon has been exhausted"
+      : hardConstraintViolation(input);
   // Continuation value can never be worth more than the best achievable margin
   // (revenue - target rate); clamp as a safety net against a mis-estimated V.
   // At the terminal horizon, Chapter 3 defines V(K+1) as disagreement value.
-  const futureValueKind = roundsExhausted
+  const futureValueKind = roundsExhausted || hardConstraintReason
     ? "disagreement"
     : "continuation";
-  const V = roundsExhausted
+  const V = roundsExhausted || hardConstraintReason
     ? params.disagreementValue
-    : clamp(
-        params.continuationValue,
-        0,
-        Math.max(0, revenue - input.targetRate),
+    : Math.max(
+        params.disagreementValue,
+        clamp(
+          params.continuationValue,
+          0,
+          Math.max(0, revenue - input.targetRate),
+        ),
       );
 
-  const expectedDelayDays = calculateExpectedDelayDays(
-    input.carrierTransitDays,
-    input.requiredMaxTransitDays,
-  );
+  const expectedDelayDays = Math.max(0, params.expectedDelayDays ?? 0);
   const operationalRisk = operationalRiskCost(
     params.serviceRisk,
     expectedDelayDays,
@@ -183,8 +183,9 @@ export function selectAction(input: SelectActionInput): {
 
   const rows: EuTableRow[] = [];
 
-  // Counter options — only when rounds remain and the rate is within the ceiling.
-  if (!roundsExhausted) {
+  // A counteroffer remains a valid action at k=K. Its rejection branch uses the
+  // terminal disagreement value V(K+1), and no further bargaining decision follows.
+  if (!hardConstraintReason) {
     for (const rate of input.candidateRates) {
       if (rate > maxRate) continue; // hard ceiling: never propose above maxRate
       const acceptProb = acceptanceProbability(rate, params);
@@ -210,7 +211,7 @@ export function selectAction(input: SelectActionInput): {
   }
 
   // Accept the carrier's current quote — feasible only within the ceiling.
-  if (carrierQuote <= maxRate) {
+  if (!hardConstraintReason && carrierQuote <= maxRate) {
     const uS = payoffUS({
       revenue,
       rate: carrierQuote,
@@ -260,6 +261,7 @@ export function selectAction(input: SelectActionInput): {
     operationalRisk,
     roundCost,
     roundsExhausted,
+    hardConstraintReason,
     continuationValue: V,
     rows,
     config,
@@ -288,6 +290,7 @@ function toDecision(
     operationalRisk: number;
     roundCost: number;
     roundsExhausted: boolean;
+    hardConstraintReason: string | null;
     continuationValue: number;
     rows: EuTableRow[];
     config: NegotiationConfig;
@@ -337,7 +340,7 @@ function toDecision(
       ? "signal_moderate_urgency"
       : "do_not_reveal_full_urgency",
     confidence,
-    reason: buildReason(action, best, ctx.rows, input),
+    reason: buildReason(action, best, ctx.rows, input, ctx.hardConstraintReason),
   };
 }
 
@@ -346,6 +349,7 @@ function buildReason(
   best: EuTableRow,
   rows: EuTableRow[],
   input: SelectActionInput,
+  hardConstraintReason: string | null,
 ): string {
   const money = (n: number) => `£${Math.round(n).toLocaleString()}`;
   const runnerUp = rows
@@ -355,6 +359,10 @@ function buildReason(
     ? ` (EU ${money(best.eu)} vs next-best ${runnerUp.candidate} ${money(runnerUp.eu)})`
     : "";
   const hint = input.params.strategyHint ? ` ${input.params.strategyHint}.` : "";
+
+  if (hardConstraintReason) {
+    return `${action === "reject" ? "Reject" : "Escalate"}: ${hardConstraintReason}; no rate action is feasible.`;
+  }
 
   switch (action) {
     case "counteroffer":
@@ -366,6 +374,45 @@ function buildReason(
     default:
       return `Escalate: no feasible move stays within the authorised ceiling and no alternative carrier is available${cmp}.`;
   }
+}
+
+function hardConstraintViolation(input: SelectActionInput): string | null {
+  if (isPastDeadline(input.pickupDate, input.evaluatedAt ?? input.params.evaluatedAt)) {
+    return "the shipment pickup deadline has passed";
+  }
+  if (
+    input.requiredMaxTransitDays != null &&
+    (input.carrierTransitDays == null ||
+      !Number.isFinite(input.carrierTransitDays))
+  ) {
+    return "the required transit time has not been confirmed";
+  }
+  if (
+    input.requiredMaxTransitDays != null &&
+    input.carrierTransitDays != null &&
+    Number.isFinite(input.requiredMaxTransitDays) &&
+    input.carrierTransitDays > input.requiredMaxTransitDays
+  ) {
+    return `the quoted ${input.carrierTransitDays}-day transit exceeds the authorised ${input.requiredMaxTransitDays}-day maximum`;
+  }
+  return null;
+}
+
+function isPastDeadline(
+  pickupDate: string,
+  evaluatedAt?: string | Date,
+): boolean {
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(pickupDate);
+  const deadline = new Date(
+    dateOnly ? `${pickupDate}T23:59:59.999Z` : pickupDate,
+  ).getTime();
+  const evaluatedTime =
+    evaluatedAt == null ? Date.now() : new Date(evaluatedAt).getTime();
+  return (
+    !Number.isNaN(deadline) &&
+    !Number.isNaN(evaluatedTime) &&
+    evaluatedTime > deadline
+  );
 }
 
 function effectiveRoundCost(
@@ -394,6 +441,10 @@ function isNearDeadline(
 
 function round(n: number, config: NegotiationConfig): number {
   return Math.round(n / config.rateRounding) * config.rateRounding;
+}
+
+function floorToIncrement(n: number, config: NegotiationConfig): number {
+  return Math.floor(n / config.rateRounding) * config.rateRounding;
 }
 
 function round2(n: number): number {

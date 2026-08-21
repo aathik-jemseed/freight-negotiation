@@ -1,8 +1,12 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/db";
-import { carrierNegotiationOutcomes } from "@/db/schema";
+import {
+  carrierNegotiationOutcomes,
+  carrierOutreach,
+  experimentalRunResponses,
+} from "@/db/schema";
 import { getCarrierMemory, setCarrierMemory } from "@/lib/carrier-memory";
 import { mastra } from "@/mastra";
 
@@ -44,6 +48,10 @@ export async function reflectCarrierOutcome(
   try {
     const { workingMemory, template } = await getCarrierMemory(outcome.carrierId);
     const currentProfile = workingMemory?.trim() ? workingMemory : template;
+    const qualitativeEvidence =
+      kind === "negotiation"
+        ? await loadQualitativeNegotiationEvidence(outcome)
+        : [];
     let reflection = existingReflection;
     let updatedProfile: string;
 
@@ -55,7 +63,7 @@ export async function reflectCarrierOutcome(
       updatedProfile = object.profile;
     } else {
       const { object } = await mastra.getAgent("carrierAgent").generate(
-        reflectionPrompt(currentProfile, outcome, kind),
+        reflectionPrompt(currentProfile, outcome, kind, qualitativeEvidence),
         { structuredOutput: { schema: reflectionSchema } },
       );
       reflection = object.reflection.trim();
@@ -99,12 +107,13 @@ function reflectionPrompt(
   currentProfile: string,
   outcome: typeof carrierNegotiationOutcomes.$inferSelect,
   kind: ReflectionKind,
+  qualitativeEvidence: string[],
 ): string {
   return `Current carrier profile:
 ${currentProfile}
 
 Completed ${kind} evidence:
-${formatEvidence(outcome, kind)}
+${formatEvidence(outcome, kind, qualitativeEvidence)}
 
 Write one concise reflection of at most 60 words containing only useful future negotiation or service evidence. Also return the FULL updated carrier profile with the same headings, merging the evidence into the appropriate sections. Do not invent facts or duplicate facts already present.`;
 }
@@ -122,6 +131,7 @@ Return the FULL updated carrier profile with the same headings. Merge this refle
 function formatEvidence(
   outcome: typeof carrierNegotiationOutcomes.$inferSelect,
   kind: ReflectionKind,
+  qualitativeEvidence: string[],
 ): string {
   if (kind === "service") {
     return [
@@ -147,7 +157,40 @@ function formatEvidence(
     `- Concession percentage: ${outcome.concessionPct == null ? "not available" : `${(Number(outcome.concessionPct) * 100).toFixed(1)}%`}`,
     `- Rounds: ${outcome.rounds}`,
     `- Response time: ${response?.sampleCount ?? 0} sample(s), average ${response?.averageMinutes == null ? "not available" : `${response.averageMinutes.toFixed(1)} minutes`}, ${response?.nonResponseCount ?? 0} non-response(s)`,
+    `- Qualitative observations: ${qualitativeEvidence.length ? qualitativeEvidence.join(" | ") : "none recorded"}`,
   ].join("\n");
+}
+
+async function loadQualitativeNegotiationEvidence(
+  outcome: typeof carrierNegotiationOutcomes.$inferSelect,
+): Promise<string[]> {
+  if (outcome.outreachId) {
+    const [outreach] = await db
+      .select({ notes: carrierOutreach.replyNotes })
+      .from(carrierOutreach)
+      .where(eq(carrierOutreach.id, outcome.outreachId))
+      .limit(1);
+    return boundedNotes([outreach?.notes]);
+  }
+  if (!outcome.experimentalRunId) return [];
+
+  const responses = await db
+    .select({ notes: experimentalRunResponses.notes })
+    .from(experimentalRunResponses)
+    .where(
+      eq(
+        experimentalRunResponses.experimentalRunId,
+        outcome.experimentalRunId,
+      ),
+    )
+    .orderBy(asc(experimentalRunResponses.sequence));
+  return boundedNotes(responses.map((response) => response.notes));
+}
+
+function boundedNotes(notes: Array<string | null | undefined>): string[] {
+  return notes
+    .flatMap((note) => (note?.trim() ? [note.trim().slice(0, 400)] : []))
+    .slice(-5);
 }
 
 function formatBoolean(value: boolean | null): string {

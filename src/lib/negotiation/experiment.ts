@@ -6,6 +6,7 @@ import type {
 } from "./types";
 
 export const BARGAINING_SOLVER_ID = "finite_horizon_expected_utility_v1";
+export const GAME_CONSTRUCTOR_ID = "negotiation_game_agent_gpt-5.4_v1";
 export type ExperimentalExecutionMode = "manual" | "live";
 
 export const EXPERIMENTAL_CONDITION_LABELS = {

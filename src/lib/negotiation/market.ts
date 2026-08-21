@@ -21,6 +21,7 @@ export async function getCompetingQuotes(
       carrierName: carriers.name,
       rate: carrierOutreach.quotedAmount,
       currency: carrierOutreach.quotedCurrency,
+      transitDays: carrierOutreach.transitDays,
     })
     .from(carrierOutreach)
     .innerJoin(carriers, eq(carrierOutreach.carrierId, carriers.id))
@@ -40,6 +41,7 @@ export async function getCompetingQuotes(
       rate: r.rate != null ? Number(r.rate) : NaN,
       currency: r.currency ?? "GBP",
       reliability: null,
+      transitDays: r.transitDays,
     }))
     .filter((q) => Number.isFinite(q.rate));
 }

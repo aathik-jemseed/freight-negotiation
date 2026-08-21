@@ -16,6 +16,7 @@ import {
 } from "../src/lib/negotiation/experiment";
 import {
   completedOutcomeForHistory,
+  estimateExpectedDelayDays,
   historyForNextGame,
   summarizeResponseTimes,
 } from "../src/lib/negotiation/learning";
@@ -47,6 +48,8 @@ import {
   manualMarketEstimateFromShipment,
   resolveMarketEstimate,
 } from "../src/lib/negotiation/market-estimate";
+import { deriveCommercialContext } from "../src/lib/negotiation/limits";
+import { isSafeGeneratedEmailProse } from "../src/lib/email/generated-prose";
 import type { GameParams } from "../src/lib/negotiation/types";
 import { shipmentSchema } from "../src/lib/validations/shipment";
 
@@ -108,6 +111,11 @@ check("EU £1,280", r1.euTable.find((r) => r.rate === 1280)?.eu, 315.1);
 check("accept £1,420 excluded (above ceiling)", r1.euTable.some((r) => r.candidate.startsWith("accept")), false);
 check("offer above ceiling never selected", r1.euTable.some((r) => (r.rate ?? 0) > 1350), false);
 check(
+  "counter candidates stay below a low carrier quote",
+  buildCandidateRates(1190, 1200, 1350).every((rate) => rate < 1190),
+  true,
+);
+check(
   "service-risk penalty is retained",
   r1.euTable.find((r) => r.rate === 1240)?.serviceRiskPenalty,
   40,
@@ -163,6 +171,27 @@ const terminal = selectAction({
 const terminalReject = terminal.euTable.find((row) => row.candidate === "reject");
 check("terminal uses disagreement value", terminalReject?.eu, 175, 0);
 check("terminal future value is labelled disagreement", terminalReject?.futureValueKind, "disagreement");
+check(
+  "terminal counteroffer is evaluated against disagreement",
+  terminal.euTable.find((row) => row.rate === 1200)
+    ?.continuationOrDisagreementValue,
+  175,
+  0,
+);
+check("terminal may select a final counteroffer", terminal.decision.action, "counteroffer");
+
+const beyondTerminal = selectAction({
+  carrierQuote: 1300,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1220,
+  maxRate: 1350,
+  round: 6,
+  params: round1Params,
+  pickupDate: farPickup,
+  hasAlternative: false,
+});
+check("no rate action exists beyond the horizon", beyondTerminal.euTable.length, 1, 0);
 
 const delayed = selectAction({
   carrierQuote: 1420,
@@ -173,17 +202,64 @@ const delayed = selectAction({
   round: 1,
   params: {
     ...round1Params,
+    expectedDelayDays: 3,
     acceptanceProbabilities: { "1200": 1 },
   },
+  pickupDate: farPickup,
+  hasAlternative: true,
+  carrierTransitDays: 2,
+  requiredMaxTransitDays: 5,
+});
+const delayedOffer = delayed.euTable.find((row) => row.rate === 1200);
+check("memory-conditioned delay penalty", delayedOffer?.delayPenalty, 180, 0);
+check("round penalty uses lambda_N * k", delayedOffer?.roundPenalty, 5, 0);
+check("accepted payoff persists all penalties", delayedOffer?.acceptedPayoff, 225, 0);
+
+const transitInfeasible = selectAction({
+  carrierQuote: 1300,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1220,
+  maxRate: 1350,
+  round: 1,
+  params: round1Params,
   pickupDate: farPickup,
   hasAlternative: true,
   carrierTransitDays: 5,
   requiredMaxTransitDays: 2,
 });
-const delayedOffer = delayed.euTable.find((row) => row.rate === 1200);
-check("delay penalty uses excess transit days", delayedOffer?.delayPenalty, 180, 0);
-check("round penalty uses lambda_N * k", delayedOffer?.roundPenalty, 5, 0);
-check("accepted payoff persists all penalties", delayedOffer?.acceptedPayoff, 225, 0);
+check("transit breach permits no rate action", transitInfeasible.euTable.length, 1, 0);
+check("transit breach rejects the carrier", transitInfeasible.decision.action, "reject");
+
+const transitUnconfirmed = selectAction({
+  carrierQuote: 1300,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1220,
+  maxRate: 1350,
+  round: 1,
+  params: round1Params,
+  pickupDate: farPickup,
+  hasAlternative: false,
+  carrierTransitDays: null,
+  requiredMaxTransitDays: 2,
+});
+check("missing required transit permits no rate action", transitUnconfirmed.euTable.length, 1, 0);
+
+const expiredPickup = selectAction({
+  carrierQuote: 1300,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1220,
+  maxRate: 1350,
+  round: 1,
+  params: round1Params,
+  pickupDate: "2026-08-20",
+  evaluatedAt: "2026-08-21T00:00:00.000Z",
+  hasAlternative: false,
+});
+check("past pickup permits no rate action", expiredPickup.euTable.length, 1, 0);
+check("past pickup escalates without fallback", expiredPickup.decision.action, "escalate");
 
 const noDelayData = selectAction({
   carrierQuote: 1420,
@@ -199,7 +275,7 @@ const noDelayData = selectAction({
   requiredMaxTransitDays: null,
 });
 check(
-  "delay penalty is zero without a shipment maximum",
+  "delay penalty is zero without historical delay evidence",
   noDelayData.euTable.find((row) => row.rate === 1200)?.delayPenalty,
   0,
   0,
@@ -259,6 +335,66 @@ check(
   330,
   0,
 );
+check(
+  "disagreement excludes transit-infeasible fallback",
+  calculateDisagreementValue({
+    revenue: 1650,
+    maxRate: 1350,
+    currency: "GBP",
+    requiredMaxTransitDays: 2,
+    competingQuotes: [
+      {
+        carrierName: "A",
+        rate: 1200,
+        currency: "GBP",
+        reliability: 1,
+        transitDays: 5,
+      },
+    ],
+  }),
+  0,
+  0,
+);
+
+const fallbackFloorsContinuation = selectAction({
+  carrierQuote: 1420,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1220,
+  maxRate: 1350,
+  round: 1,
+  params: { ...round1Params, continuationValue: 10, disagreementValue: 200 },
+  pickupDate: farPickup,
+  hasAlternative: true,
+});
+check(
+  "available fallback floors pre-terminal continuation",
+  fallbackFloorsContinuation.euTable.find((row) => row.candidate === "reject")
+    ?.eu,
+  200,
+  0,
+);
+
+const flooredLimits = deriveCommercialContext(
+  {
+    low: 950,
+    mid: 1000,
+    high: 1080,
+    currency: "GBP",
+    evidenceType: "manual_portal",
+    source: "test",
+    observedAt: "2026-08-20T00:00:00.000Z",
+    basis: "ceiling smoke",
+  },
+  "2026-09-20",
+);
+check("hard ceiling rounds down", flooredLimits.maxRate, 1130, 0);
+check(
+  "hard ceiling preserves minimum margin",
+  flooredLimits.maxRate <=
+    flooredLimits.customerRevenue * (1 - 0.15),
+  true,
+);
 
 // ---- Deterministic Bayesian construction ----------------------------------
 console.log("\nBayesian marginalization feeds the solver:");
@@ -293,12 +429,8 @@ check(
   0.585 / 0.64,
   1e-12,
 );
-const marketPrior = deriveMarketPrior(1300, {
-  low: 1200,
-  mid: 1300,
-  high: 1400,
-});
-check("mid-market quote gives market-aligned prior", marketPrior.marketAligned, 0.6, 1e-12);
+const marketPrior = deriveMarketPrior();
+check("market-level prior is market-aligned", marketPrior.marketAligned, 0.6, 1e-12);
 
 const { audit, marginalizedAcceptanceProbabilities } =
   constructBayesianAudit({
@@ -311,6 +443,14 @@ const { audit, marginalizedAcceptanceProbabilities } =
       notes: "rate valid today",
       transitDays: 2,
       responseLatencyMinutes: 45,
+      priorTurns: [
+        {
+          round: 1,
+          carrierQuote: 1400,
+          systemAction: "counteroffer",
+          systemRate: 1200,
+        },
+      ],
     },
     carrierPrior: {
       flexible: 0.6,
@@ -465,6 +605,7 @@ const frozenMemory = {
   semanticProfile: "## Negotiation Style\nConcedes consistently.",
   structuredHistory: [
     {
+      observedAt: "2026-07-20T10:00:00.000Z",
       lane: "Birmingham → Manchester",
       currency: "GBP",
       openingRate: 1420,
@@ -574,6 +715,35 @@ check(
   true,
   0,
 );
+check(
+  "frozen history retains completion time for confidence",
+  fullMemoryPolicy.history[0]?.observedAt,
+  "2026-07-20T10:00:00.000Z",
+  0,
+);
+check(
+  "service history deterministically estimates expected delay",
+  estimateExpectedDelayDays(fullMemoryPolicy.history, 1),
+  1,
+  0,
+);
+check(
+  "no-memory history has no historical delay estimate",
+  estimateExpectedDelayDays(noMemoryPolicy.history, 1),
+  0,
+  0,
+);
+
+check(
+  "generated prose without commercial numbers is accepted",
+  isSafeGeneratedEmailProse("Thanks for the quote.", "Please confirm."),
+  true,
+);
+check(
+  "generated prose containing another rate is rejected",
+  isSafeGeneratedEmailProse("We could accept £1,250.", "Please confirm."),
+  false,
+);
 
 const terminalHistory = {
   ...frozenMemory.structuredHistory[0],
@@ -635,6 +805,14 @@ const manualEvidence = buildManualRoundEvidence({
   notes: "valid for 24 hours",
   transitDays: 3,
   responseLatencyMinutes: 95,
+  priorTurns: [
+    {
+      round: 1,
+      carrierQuote: 1420,
+      systemAction: "counteroffer",
+      systemRate: 1240,
+    },
+  ],
 });
 check("manual quote concession", manualEvidence.concessionFromPreviousQuote, 120, 0);
 check(
@@ -644,6 +822,7 @@ check(
   1e-12,
 );
 check("manual response latency retained", manualEvidence.responseLatencyMinutes, 95, 0);
+check("manual evidence retains prior approved offer", manualEvidence.priorTurns[0]?.systemRate, 1240, 0);
 check("carrier decline closes rejected", terminalOutcomeForCarrierResponse("decline"), "rejected");
 check("carrier no-response closes expired", terminalOutcomeForCarrierResponse("no_response"), "expired");
 check("counteroffer remains in progress", terminalOutcomeForApprovedDecision("counteroffer"), null);

@@ -15,7 +15,10 @@ import { renderNegotiationEmail } from "@/lib/email/negotiation-reply";
 import { getCompetingQuotes } from "@/lib/negotiation/market";
 import { manualMarketEstimateFromShipment } from "@/lib/negotiation/market-estimate";
 import { loadStructuredCarrierHistory } from "@/lib/experiments";
-import { prepareBayesianCondition } from "@/lib/negotiation/experiment";
+import {
+  GAME_CONSTRUCTOR_ID,
+  prepareBayesianCondition,
+} from "@/lib/negotiation/experiment";
 import { NEGOTIATION_CONFIG } from "@/lib/negotiation/config";
 import { closeCarrierOutreach } from "@/lib/negotiation/lifecycle";
 import type {
@@ -62,12 +65,21 @@ export async function constructNegotiationTurn(args: {
   round: number;
 }): Promise<ConstructedNegotiationTurn | null> {
   const { carrier, shipment } = args;
-  const settings = await getSettings();
+  const settings =
+    shipment.matchedCaseSnapshot?.communication ?? (await getSettings());
   const policy = prepareBayesianCondition(
     args.condition,
     args.memory,
     shipment.matchedCaseSnapshot?.negotiationConfig,
   );
+  if (
+    shipment.matchedCaseSnapshot &&
+    (shipment.matchedCaseSnapshot.solverId !== policy.solverId ||
+      (shipment.matchedCaseSnapshot.constructorId != null &&
+        shipment.matchedCaseSnapshot.constructorId !== GAME_CONSTRUCTOR_ID))
+  ) {
+    return null;
+  }
   const frozenShipment = shipment.matchedCaseSnapshot?.shipment;
   const marketSnapshot =
     shipment.matchedCaseSnapshot?.market ??
@@ -91,6 +103,11 @@ export async function constructNegotiationTurn(args: {
           shipment.requiredMaxTransitDays,
       },
       condition: policy.condition,
+      evidenceReferenceAt:
+        shipment.matchedCaseSnapshot?.capturedAt ?? new Date().toISOString(),
+      // Communication context is intentionally identical across both Bayesian
+      // arms; only the game constructor receives the ablated profile/history.
+      communicationProfile: args.memory.semanticProfile,
       profile: policy.profile,
       history: policy.history,
       competingQuotes: args.competingQuotes,
@@ -211,16 +228,19 @@ export async function runNegotiationTurn(
   const frozenCarrier = shipment.matchedCaseSnapshot?.carriers.find(
     (entry) => entry.carrierId === carrier.id,
   );
-  const [previousRound] = await db
+  const previousRounds = await db
     .select({
       round: negotiationRounds.round,
       carrierQuote: negotiationRounds.carrierQuote,
       gameParams: negotiationRounds.gameParams,
+      decision: negotiationRounds.decision,
+      executedDecision: negotiationRounds.executedDecision,
+      status: negotiationRounds.status,
     })
     .from(negotiationRounds)
     .where(eq(negotiationRounds.outreachId, outreachId))
-    .orderBy(desc(negotiationRounds.round))
-    .limit(1);
+    .orderBy(desc(negotiationRounds.round));
+  const previousRound = previousRounds[0];
   const maxRounds =
     shipment.matchedCaseSnapshot?.negotiationConfig.maxRounds ??
     NEGOTIATION_CONFIG.maxRounds;
@@ -231,31 +251,45 @@ export async function runNegotiationTurn(
   const round = (previousRound?.round ?? 0) + 1;
   const previousBayesianAudit = previousRound?.gameParams?.bayesian;
   const previousQuote = numberOrNull(previousRound?.carrierQuote ?? null);
+  const priorTurns = previousRounds
+    .map((item) => {
+      const decision = ["approved", "executed", "sent"].includes(item.status)
+        ? (item.executedDecision ?? item.decision)
+        : null;
+      return {
+        round: item.round,
+        carrierQuote: Number(item.carrierQuote),
+        systemAction: decision?.action ?? null,
+        systemRate: decision?.proposedRate ?? null,
+      };
+    })
+    .filter((item) => Number.isFinite(item.carrierQuote))
+    .sort((a, b) => a.round - b.round);
   const currentRoundEvidence =
-    evidence ??
-    createFallbackEvidence({
-      carrierQuote,
-      previousQuote,
-      intent: outreach.intent === "quote" ? "quote" : "other",
-      notes: outreach.replyNotes,
-      transitDays: outreach.transitDays,
-    });
+    evidence == null
+      ? createFallbackEvidence({
+          carrierQuote,
+          previousQuote,
+          intent: outreach.intent === "quote" ? "quote" : "other",
+          notes: outreach.replyNotes,
+          transitDays: outreach.transitDays,
+          priorTurns,
+        })
+      : { ...evidence, priorTurns };
 
   const [frozenOrLiveMemory, competingQuotes] = await Promise.all([
-    outreach.condition === "full_memory"
-      ? frozenCarrier
-        ? Promise.resolve({
-            semanticProfile: frozenCarrier.semanticProfile,
-            structuredHistory: frozenCarrier.structuredHistory,
-          })
-        : Promise.all([
-            getCarrierMemory(carrier.id).catch(() => ({ workingMemory: "" })),
-            loadStructuredCarrierHistory(carrier.id),
-          ]).then(([memory, history]) => ({
-            semanticProfile: memory.workingMemory ?? "",
-            structuredHistory: history,
-          }))
-      : Promise.resolve({ semanticProfile: "", structuredHistory: [] }),
+    frozenCarrier
+      ? Promise.resolve({
+          semanticProfile: frozenCarrier.semanticProfile,
+          structuredHistory: frozenCarrier.structuredHistory,
+        })
+      : Promise.all([
+          getCarrierMemory(carrier.id).catch(() => ({ workingMemory: "" })),
+          loadStructuredCarrierHistory(carrier.id),
+        ]).then(([memory, history]) => ({
+          semanticProfile: memory.workingMemory ?? "",
+          structuredHistory: history,
+        })),
     getCompetingQuotes(
       {
         experimentalRunId: outreach.experimentalRunId,
@@ -347,6 +381,7 @@ function createFallbackEvidence(args: {
   intent: CurrentRoundEvidence["intent"];
   notes: string | null;
   transitDays: number | null;
+  priorTurns: CurrentRoundEvidence["priorTurns"];
 }): CurrentRoundEvidence {
   const concession =
     args.previousQuote == null ? null : args.previousQuote - args.carrierQuote;
@@ -362,6 +397,7 @@ function createFallbackEvidence(args: {
     notes: args.notes,
     transitDays: args.transitDays,
     responseLatencyMinutes: null,
+    priorTurns: args.priorTurns,
   };
 }
 

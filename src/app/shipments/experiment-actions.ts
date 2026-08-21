@@ -342,7 +342,15 @@ export async function recordExperimentalResponse(
   const quoteResponses = existing.filter((item) => item.intent === "quote");
   const round = quoteResponses.length + 1;
   if (round > shipment.matchedCaseSnapshot.negotiationConfig.maxRounds) {
-    return { error: "The authorised round limit has been reached" };
+    await db.insert(experimentalRunResponses).values(commonValues);
+    await completeManualExperimentalRun({
+      runId: run.id,
+      outcome: "expired",
+      agreedRate: null,
+      rounds: run.rounds ?? shipment.matchedCaseSnapshot.negotiationConfig.maxRounds,
+    });
+    revalidateShipment(shipment.id, carrier.id);
+    return { ok: true, completed: true };
   }
   const previousQuoteRow = quoteResponses.at(-1);
   const previousQuote = numberOrNull(previousQuoteRow?.quotedRate ?? null);
@@ -357,6 +365,15 @@ export async function recordExperimentalResponse(
     notes,
     transitDays: response.transitDays,
     responseLatencyMinutes: response.responseLatencyMinutes,
+    priorTurns: quoteResponses.map((item) => {
+      const decision = item.executedDecision ?? item.decision;
+      return {
+        round: item.negotiationRound ?? item.sequence,
+        carrierQuote: Number(item.quotedRate),
+        systemAction: decision?.action ?? null,
+        systemRate: decision?.proposedRate ?? null,
+      };
+    }),
   });
   const constructed = await constructNegotiationTurn({
     carrier,

@@ -24,6 +24,7 @@ import {
   type ShipmentInput,
 } from "@/lib/validations/shipment";
 import { resend } from "@/lib/resend";
+import { isSafeGeneratedEmailProse } from "@/lib/email/generated-prose";
 import { renderRateRequestEmail } from "@/lib/email/rate-request";
 import { renderNegotiationEmail } from "@/lib/email/negotiation-reply";
 import { getCarrierMemory } from "@/lib/carrier-memory";
@@ -38,7 +39,7 @@ import { NEGOTIATION_CONFIG } from "@/lib/negotiation/config";
 import {
   BARGAINING_SOLVER_ID,
   executionModeMatches,
-  prepareBayesianCondition,
+  GAME_CONSTRUCTOR_ID,
 } from "@/lib/negotiation/experiment";
 import { deriveCommercialContext } from "@/lib/negotiation/limits";
 import { manualMarketEstimateFromShipment } from "@/lib/negotiation/market-estimate";
@@ -261,7 +262,7 @@ export async function contactCarriers(
     return { error: "A frozen matched-case carrier no longer exists" };
   }
 
-  const settings = await getSettings();
+  const settings = snapshot.communication ?? (await getSettings());
 
   const from = process.env.RESEND_FROM ?? "onboarding@resend.dev";
   const inboundDomain = process.env.RESEND_INBOUND_DOMAIN;
@@ -285,14 +286,6 @@ export async function contactCarriers(
     const frozenCarrier = snapshot.carriers.find(
       (entry) => entry.carrierId === carrier.id,
     )!;
-    const policy = prepareBayesianCondition(
-      parsedCondition.data,
-      {
-        semanticProfile: frozenCarrier.semanticProfile,
-        structuredHistory: frozenCarrier.structuredHistory,
-      },
-      snapshot.negotiationConfig,
-    );
     const token = randomUUID();
     const replyTo = inboundDomain
       ? `reply-${token}@${inboundDomain}`
@@ -300,7 +293,9 @@ export async function contactCarriers(
     const prose = await draftEmailProse(
       carrier,
       shipment,
-      policy.profile,
+      // Outreach wording is matched across arms; memory is ablated only inside
+      // the game constructor.
+      frozenCarrier.semanticProfile,
       settings.writingStyle,
     );
     const { subject, html, text } = renderRateRequestEmail({
@@ -423,6 +418,7 @@ async function getOrCreateMatchedCaseSnapshot(
   const histories = await Promise.all(
     chosen.map((carrier) => loadStructuredCarrierHistory(carrier.id)),
   );
+  const communication = await getSettings();
   const snapshot: MatchedCaseSnapshot = {
     version: 1,
     capturedAt: new Date().toISOString(),
@@ -441,6 +437,8 @@ async function getOrCreateMatchedCaseSnapshot(
     ),
     negotiationConfig: { ...NEGOTIATION_CONFIG },
     solverId: BARGAINING_SOLVER_ID,
+    constructorId: GAME_CONSTRUCTOR_ID,
+    communication,
     carriers: chosen.map((carrier, index) => ({
       carrierId: carrier.id,
       semanticProfile: profiles.get(carrier.id) ?? "",
@@ -624,6 +622,7 @@ Write the opening and closing prose for the rate-request email.`,
     const opening = object.opening?.trim() ?? "";
     const closing = object.closing?.trim() ?? "";
     if (!opening && !closing) return null;
+    if (!isSafeGeneratedEmailProse(opening, closing)) return null;
     return { opening, closing };
   } catch {
     return null;

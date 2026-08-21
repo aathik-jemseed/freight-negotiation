@@ -15,11 +15,20 @@ export function deriveCommercialContext(
 
   const ceilingFromMarket = market.high * (1 + config.ceilingBufferPct);
   const ceilingFromMargin = customerRevenue * (1 - config.minMarginPct);
-  const maxRate = round(Math.min(ceilingFromMarket, ceilingFromMargin), config);
+  // An authorisation ceiling may be rounded down, never up: nearest rounding can
+  // otherwise breach the minimum-margin or market-derived hard limit.
+  const maxRate = floorToIncrement(
+    Math.min(ceilingFromMarket, ceilingFromMargin),
+    config,
+  );
 
   return { customerRevenue, targetRate, maxRate, deadline };
 }
 
 function round(n: number, config: NegotiationConfig): number {
   return Math.round(n / config.rateRounding) * config.rateRounding;
+}
+
+function floorToIncrement(n: number, config: NegotiationConfig): number {
+  return Math.floor(n / config.rateRounding) * config.rateRounding;
 }

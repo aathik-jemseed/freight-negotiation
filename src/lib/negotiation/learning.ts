@@ -24,6 +24,23 @@ export function summarizeResponseTimes(
   };
 }
 
+export function estimateExpectedDelayDays(
+  history: Array<{ deliveryDurationDays?: number | null }>,
+  requiredMaxTransitDays: number | null,
+): number {
+  if (requiredMaxTransitDays == null) return 0;
+  const observedDelays = history.flatMap((outcome) =>
+    outcome.deliveryDurationDays == null
+      ? []
+      : [Math.max(0, outcome.deliveryDurationDays - requiredMaxTransitDays)],
+  );
+  if (observedDelays.length === 0) return 0;
+  return (
+    observedDelays.reduce((sum, delay) => sum + delay, 0) /
+    observedDelays.length
+  );
+}
+
 export function completedOutcomeForHistory(
   condition: ExperimentalCondition,
   outcome: StructuredCarrierHistory,

@@ -59,6 +59,7 @@ export function buildManualRoundEvidence(args: {
   notes: string | null;
   transitDays: number | null;
   responseLatencyMinutes: number;
+  priorTurns?: CurrentRoundEvidence["priorTurns"];
 }): CurrentRoundEvidence {
   const concession =
     args.previousQuote == null ? null : args.previousQuote - args.currentQuote;
@@ -75,6 +76,7 @@ export function buildManualRoundEvidence(args: {
     notes: args.notes,
     transitDays: args.transitDays,
     responseLatencyMinutes: args.responseLatencyMinutes,
+    priorTurns: args.priorTurns ?? [],
   };
 }
 

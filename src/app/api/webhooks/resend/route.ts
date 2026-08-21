@@ -188,6 +188,8 @@ function buildCurrentRoundEvidence(args: {
     notes: args.reply.notes,
     transitDays: args.reply.transitDays,
     responseLatencyMinutes,
+    // runNegotiationTurn replaces this with the persisted approved turn history.
+    priorTurns: [],
   };
 }
 
