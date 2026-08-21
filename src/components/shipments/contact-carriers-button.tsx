@@ -7,7 +7,6 @@ import { SendIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { contactCarriers } from "@/app/shipments/actions";
-import { EXPERIMENTAL_CONDITION_LABELS } from "@/lib/negotiation/experiment";
 import type { BayesianCondition } from "@/lib/negotiation/types";
 
 export function ContactCarriersButton({
@@ -37,11 +36,9 @@ export function ContactCarriersButton({
   }
 
   return (
-    <Button onClick={onClick} disabled={isPending}>
+    <Button variant="outline" onClick={onClick} disabled={isPending}>
       <SendIcon />
-      {isPending
-        ? "Starting run..."
-        : `Start ${EXPERIMENTAL_CONDITION_LABELS[condition]}`}
+      {isPending ? "Sending..." : "Start live email run"}
     </Button>
   );
 }

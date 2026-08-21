@@ -41,12 +41,20 @@ export default async function EvaluationPage() {
             full-memory conditions have all reached a terminal result.
           </p>
         </div>
-        <Button asChild variant="outline">
-          <a href="/api/experiments/export">
-            <DownloadIcon />
-            Export raw CSV
-          </a>
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline">
+            <a href="/api/experiments/export">
+              <DownloadIcon />
+              Export results CSV
+            </a>
+          </Button>
+          <Button asChild variant="outline">
+            <a href="/api/experiments/export?dataset=decisions">
+              <DownloadIcon />
+              Export decision audit CSV
+            </a>
+          </Button>
+        </div>
       </header>
 
       <div className="rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground">

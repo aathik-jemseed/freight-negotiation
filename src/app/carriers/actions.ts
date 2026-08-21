@@ -4,7 +4,12 @@ import { revalidatePath } from "next/cache";
 import { eq } from "drizzle-orm";
 
 import { db } from "@/db";
-import { carriers } from "@/db/schema";
+import {
+  carrierNegotiationOutcomes,
+  carrierOutreach,
+  carriers,
+  experimentalRuns,
+} from "@/db/schema";
 import { carrierSchema } from "@/lib/validations/carrier";
 import { setCarrierMemory } from "@/lib/carrier-memory";
 
@@ -72,6 +77,29 @@ export async function updateCarrierMemory(id: string, content: string) {
 
 export async function deleteCarrier(id: string) {
   try {
+    const [run, outreach, outcome] = await Promise.all([
+      db
+        .select({ id: experimentalRuns.id })
+        .from(experimentalRuns)
+        .where(eq(experimentalRuns.resultCarrierId, id))
+        .limit(1),
+      db
+        .select({ id: carrierOutreach.id })
+        .from(carrierOutreach)
+        .where(eq(carrierOutreach.carrierId, id))
+        .limit(1),
+      db
+        .select({ id: carrierNegotiationOutcomes.id })
+        .from(carrierNegotiationOutcomes)
+        .where(eq(carrierNegotiationOutcomes.carrierId, id))
+        .limit(1),
+    ]);
+    if (run[0] || outreach[0] || outcome[0]) {
+      return {
+        error:
+          "Carrier has negotiation evidence and cannot be deleted; mark it inactive instead",
+      };
+    }
     await db.delete(carriers).where(eq(carriers.id, id));
     revalidatePath("/carriers");
     return { ok: true };

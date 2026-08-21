@@ -55,6 +55,9 @@ type ManualResponseData = {
   gameParams: GameParams | null;
   decision: NegotiationDecision | null;
   euTable: EuTableRow[] | null;
+  executedDecision: NegotiationDecision | null;
+  wasOverridden: boolean;
+  editedRate: string | null;
   decisionStatus: NegotiationCardData["status"] | null;
   createdAt: string;
 };
@@ -131,7 +134,7 @@ export function StartExperimentalRunForm({
       </Select>
       <Button onClick={start} disabled={isPending || !carrierId}>
         <FlaskConicalIcon />
-        {isPending ? "Starting..." : "Start run"}
+        {isPending ? "Starting..." : "Start manual run"}
       </Button>
     </div>
   );
@@ -237,6 +240,9 @@ function ManualRunPanel({
                     gameParams: response.gameParams,
                     decision: response.decision,
                     euTable: response.euTable,
+                    executedDecision: response.executedDecision,
+                    wasOverridden: response.wasOverridden,
+                    editedRate: response.editedRate,
                     draftSubject: null,
                     draftBody: null,
                   }}

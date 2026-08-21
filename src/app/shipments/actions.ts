@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/db";
@@ -37,6 +37,7 @@ import {
 import { NEGOTIATION_CONFIG } from "@/lib/negotiation/config";
 import {
   BARGAINING_SOLVER_ID,
+  executionModeMatches,
   prepareBayesianCondition,
 } from "@/lib/negotiation/experiment";
 import { deriveCommercialContext } from "@/lib/negotiation/limits";
@@ -47,6 +48,7 @@ import {
   completeRunIfTerminal,
 } from "@/lib/negotiation/lifecycle";
 import { isLiveDecisionActionable } from "@/lib/negotiation/lifecycle-rules";
+import { applyHumanRateEdit } from "@/lib/negotiation/manual-experiment";
 import type {
   BayesianCondition,
   MatchedCaseSnapshot,
@@ -171,6 +173,27 @@ function nullableNumber(value: string | null): number | null {
 
 export async function deleteShipment(id: string) {
   try {
+    const [startedRun] = await db
+      .select({ id: experimentalRuns.id })
+      .from(experimentalRuns)
+      .where(
+        and(
+          eq(experimentalRuns.shipmentId, id),
+          ne(experimentalRuns.status, "not_started"),
+        ),
+      )
+      .limit(1);
+    const [outreach] = await db
+      .select({ id: carrierOutreach.id })
+      .from(carrierOutreach)
+      .where(eq(carrierOutreach.shipmentId, id))
+      .limit(1);
+    if (startedRun || outreach) {
+      return {
+        error:
+          "Shipment has negotiation evidence and cannot be deleted; cancel it instead",
+      };
+    }
     await db.delete(shipments).where(eq(shipments.id, id));
     revalidatePath("/");
     return { ok: true };
@@ -212,6 +235,15 @@ export async function contactCarriers(
   if (experimentalRun.status !== "not_started") {
     return { error: "This experimental run has already started" };
   }
+  const matchedMode = runs.find(
+    (run) =>
+      run.condition !== "incumbent_baseline" &&
+      run.id !== experimentalRun.id &&
+      run.executionMode != null,
+  )?.executionMode;
+  if (!executionModeMatches(matchedMode, "live")) {
+    return { error: "Both Bayesian conditions must use the same execution mode" };
+  }
 
   const snapshotResult = await getOrCreateMatchedCaseSnapshot(shipment);
   if ("error" in snapshotResult) return snapshotResult;
@@ -236,7 +268,11 @@ export async function contactCarriers(
 
   await db
     .update(experimentalRuns)
-    .set({ status: "in_progress", startedAt: new Date() })
+    .set({
+      status: "in_progress",
+      executionMode: "live",
+      startedAt: new Date(),
+    })
     .where(
       and(
         eq(experimentalRuns.id, experimentalRun.id),
@@ -666,29 +702,32 @@ export async function approveNegotiationDecision(
 
   const settings = await getSettings();
 
-  // Apply an edited rate, clamped to the authorised ceiling.
-  const editedRate =
-    parsed.data.editedRate == null
-      ? null
-      : Math.min(parsed.data.editedRate, decision.maxRate);
-  const finalDecision = editedRate == null
-    ? decision
-    : {
-        ...decision,
-        action:
-          decision.action === "accept" && editedRate !== decision.proposedRate
-            ? ("counteroffer" as const)
-            : decision.action,
-        proposedRate: editedRate,
-      };
+  if (
+    parsed.data.editedRate != null &&
+    parsed.data.editedRate > decision.maxRate
+  ) {
+    return { error: "Edited rate exceeds the authorised ceiling" };
+  }
+  const execution = applyHumanRateEdit(
+    decision,
+    parsed.data.editedRate,
+    nullableNumber(round.carrierQuote),
+  );
+  const finalDecision = execution.executedDecision;
 
   const currency = round.marketEstimate?.currency ?? "GBP";
   const rendered = renderNegotiationEmail({
     shipment,
     carrier,
     decision: finalDecision,
-    opening: round.draftOpening ?? undefined,
-    closing: round.draftClosing ?? undefined,
+    opening:
+      finalDecision.action === decision.action
+        ? (round.draftOpening ?? undefined)
+        : undefined,
+    closing:
+      finalDecision.action === decision.action
+        ? (round.draftClosing ?? undefined)
+        : undefined,
     currency,
     signOffName: settings.signOffName,
   });
@@ -701,7 +740,13 @@ export async function approveNegotiationDecision(
 
   const [claimed] = await db
     .update(negotiationRounds)
-    .set({ status: "approved", decision: finalDecision })
+    .set({
+      status: "approved",
+      executedDecision: finalDecision,
+      wasOverridden: execution.wasOverridden,
+      editedRate:
+        execution.editedRate == null ? null : String(execution.editedRate),
+    })
     .where(
       and(
         eq(negotiationRounds.id, roundId),
@@ -740,7 +785,6 @@ export async function approveNegotiationDecision(
     .update(negotiationRounds)
     .set({
       status: "sent",
-      decision: finalDecision,
       draftSubject: rendered.subject,
       draftBody: rendered.text,
     })
@@ -764,6 +808,19 @@ export async function approveNegotiationDecision(
 // Human rejection of a pending decision: closes this carrier's negotiation. The
 // shipment stays "negotiating" — other carriers may still be in play.
 export async function rejectNegotiationDecision(roundId: string) {
+  return closePendingNegotiationDecision(roundId, false);
+}
+
+// Human approval of a solver walk-away/escalation. No email is sent, but the
+// recommendation is recorded as executed before this carrier is closed.
+export async function approveTerminalNegotiationDecision(roundId: string) {
+  return closePendingNegotiationDecision(roundId, true);
+}
+
+async function closePendingNegotiationDecision(
+  roundId: string,
+  executeRecommendation: boolean,
+) {
   const [round] = await db
     .select()
     .from(negotiationRounds)
@@ -772,6 +829,13 @@ export async function rejectNegotiationDecision(roundId: string) {
   if (!round) return { error: "Decision not found" };
   if (round.status !== "pending") {
     return { error: "This decision is no longer actionable" };
+  }
+  if (
+    executeRecommendation &&
+    round.decision?.action !== "reject" &&
+    round.decision?.action !== "escalate"
+  ) {
+    return { error: "Only a terminal recommendation can be executed here" };
   }
 
   const [outreach] = await db
@@ -804,9 +868,12 @@ export async function rejectNegotiationDecision(roundId: string) {
     return { error: "This decision is no longer actionable" };
   }
 
-  const [rejected] = await db
+  const [claimed] = await db
     .update(negotiationRounds)
-    .set({ status: "rejected" })
+    .set({
+      status: executeRecommendation ? "executed" : "rejected",
+      executedDecision: executeRecommendation ? round.decision : null,
+    })
     .where(
       and(
         eq(negotiationRounds.id, roundId),
@@ -814,7 +881,7 @@ export async function rejectNegotiationDecision(roundId: string) {
       ),
     )
     .returning({ id: negotiationRounds.id });
-  if (!rejected) return { error: "This decision is no longer actionable" };
+  if (!claimed) return { error: "This decision is no longer actionable" };
 
   const closed = await closeCarrierOutreach(
     round.outreachId,
@@ -901,7 +968,12 @@ async function findNextUnresolvedCarrier(closed: {
 async function releaseNegotiationDecision(roundId: string) {
   await db
     .update(negotiationRounds)
-    .set({ status: "pending" })
+    .set({
+      status: "pending",
+      executedDecision: null,
+      wasOverridden: false,
+      editedRate: null,
+    })
     .where(
       and(
         eq(negotiationRounds.id, roundId),

@@ -4,16 +4,18 @@ export function lastSentCounteroffer(
   rounds: Array<{
     status: string;
     decision: NegotiationDecision | null;
+    executedDecision?: NegotiationDecision | null;
   }>,
 ): number | null {
   for (let index = rounds.length - 1; index >= 0; index--) {
     const round = rounds[index];
+    const decision = round.executedDecision ?? round.decision;
     if (
       round.status === "sent" &&
-      round.decision?.action === "counteroffer" &&
-      round.decision.proposedRate != null
+      decision?.action === "counteroffer" &&
+      decision.proposedRate != null
     ) {
-      return round.decision.proposedRate;
+      return decision.proposedRate;
     }
   }
   return null;

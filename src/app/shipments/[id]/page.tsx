@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { asc, desc, eq, inArray } from "drizzle-orm";
-import { ArrowLeftIcon, DownloadIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronDownIcon, DownloadIcon } from "lucide-react";
 
 import { db } from "@/db";
 import {
@@ -25,6 +25,11 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
   Card,
   CardContent,
   CardHeader,
@@ -32,6 +37,7 @@ import {
 } from "@/components/ui/card";
 import { CarrierEmailThread } from "@/components/shipments/carrier-email-thread";
 import { CarrierLifecycleActions } from "@/components/shipments/carrier-lifecycle-actions";
+import { ContactCarriersButton } from "@/components/shipments/contact-carriers-button";
 import {
   ManualExperimentRunner,
   StartExperimentalRunForm,
@@ -147,6 +153,10 @@ export default async function ShipmentDetailPage({
       (run) =>
         run.condition !== "incumbent_baseline" && run.resultCarrierId != null,
     )?.resultCarrierId ?? null;
+  const matchedExecutionMode = runs.find(
+    (run) =>
+      run.condition !== "incumbent_baseline" && run.executionMode != null,
+  )?.executionMode;
 
   const marketEvidence =
     manualMarketEstimateFromShipment(shipment) ??
@@ -215,6 +225,9 @@ export default async function ShipmentDetailPage({
       gameParams: negotiationRounds.gameParams,
       decision: negotiationRounds.decision,
       euTable: negotiationRounds.euTable,
+      executedDecision: negotiationRounds.executedDecision,
+      wasOverridden: negotiationRounds.wasOverridden,
+      editedRate: negotiationRounds.editedRate,
       draftSubject: negotiationRounds.draftSubject,
       draftBody: negotiationRounds.draftBody,
     })
@@ -226,9 +239,11 @@ export default async function ShipmentDetailPage({
     .where(eq(carrierOutreach.shipmentId, id))
     .orderBy(asc(negotiationRounds.round));
 
-  const latestRoundByOutreach = new Map<string, NegotiationCardData>();
+  const roundsByOutreach = new Map<string, NegotiationCardData[]>();
   for (const r of negotiationRows) {
-    latestRoundByOutreach.set(r.outreachId, r);
+    const rounds = roundsByOutreach.get(r.outreachId);
+    if (rounds) rounds.push(r);
+    else roundsByOutreach.set(r.outreachId, [r]);
   }
 
   const manualResponseRows = await db
@@ -257,6 +272,8 @@ export default async function ShipmentDetailPage({
       (run): run is typeof run & { condition: BayesianCondition } =>
         run.condition !== "incumbent_baseline" &&
         run.status !== "not_started" &&
+        (run.executionMode === "manual" ||
+          (run.executionMode == null && responsesByRun.has(run.id))) &&
         run.resultCarrierId != null,
     )
     .map((run) => ({
@@ -281,6 +298,9 @@ export default async function ShipmentDetailPage({
         gameParams: response.gameParams,
         decision: response.decision,
         euTable: response.euTable,
+        executedDecision: response.executedDecision,
+        wasOverridden: response.wasOverridden,
+        editedRate: response.editedRate,
         decisionStatus: response.decisionStatus,
         createdAt: response.createdAt.toISOString(),
       })),
@@ -305,7 +325,15 @@ export default async function ShipmentDetailPage({
             <Button asChild variant="outline">
               <a href={`/api/experiments/export?shipmentId=${shipment.id}`}>
                 <DownloadIcon />
-                Export CSV
+                Export results
+              </a>
+            </Button>
+            <Button asChild variant="outline">
+              <a
+                href={`/api/experiments/export?shipmentId=${shipment.id}&dataset=decisions`}
+              >
+                <DownloadIcon />
+                Export decision audit
               </a>
             </Button>
             <ShipmentFormDialog
@@ -437,7 +465,8 @@ export default async function ShipmentDetailPage({
                      email: carrier.email,
                    }))}
                    matchedCarrierId={matchedCarrierId}
-                 />
+                   matchedExecutionMode={matchedExecutionMode ?? null}
+                  />
               ))}
           </div>
         </CardContent>
@@ -477,7 +506,8 @@ export default async function ShipmentDetailPage({
             <ul className="divide-y">
               {outreach.map((row) => {
                 const quote = formatQuote(row.quotedAmount, row.quotedCurrency);
-                const latestRound = latestRoundByOutreach.get(row.id);
+                const negotiationHistory = roundsByOutreach.get(row.id) ?? [];
+                const latestRound = negotiationHistory.at(-1);
                 return (
                   <li
                     key={row.id}
@@ -554,8 +584,29 @@ export default async function ShipmentDetailPage({
                     latestRound?.status !== "pending" ? (
                       <CarrierLifecycleActions outreachId={row.id} />
                     ) : null}
-                    {latestRound ? (
-                       <NegotiationCard round={latestRound} />
+                    {negotiationHistory.length > 0 ? (
+                      <Collapsible
+                        defaultOpen={negotiationHistory.some(
+                          (round) => round.status === "pending",
+                        )}
+                      >
+                        <CollapsibleTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="group -ml-2 h-auto gap-1.5 py-1 text-xs text-muted-foreground"
+                          >
+                            <ChevronDownIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-180" />
+                            Negotiation history ({negotiationHistory.length} round
+                            {negotiationHistory.length === 1 ? "" : "s"})
+                          </Button>
+                        </CollapsibleTrigger>
+                        <CollapsibleContent className="space-y-3 pt-2">
+                          {negotiationHistory.map((round) => (
+                            <NegotiationCard key={round.id} round={round} />
+                          ))}
+                        </CollapsibleContent>
+                      </Collapsible>
                     ) : null}
                     <CarrierEmailThread
                       messages={messagesByOutreach.get(row.id) ?? []}
@@ -582,6 +633,7 @@ function ExperimentalRunRow({
   hasManualMarketEvidence,
   carriers,
   matchedCarrierId,
+  matchedExecutionMode,
 }: {
   run: ExperimentalRun;
   shipmentId: string;
@@ -591,6 +643,7 @@ function ExperimentalRunRow({
   hasManualMarketEvidence: boolean;
   carriers: Array<{ id: string; name: string; email: string }>;
   matchedCarrierId: string | null;
+  matchedExecutionMode: "manual" | "live" | null;
 }) {
   const isBayesian = run.condition !== "incumbent_baseline";
   const finalRate = run.finalRate == null ? null : Number(run.finalRate);
@@ -611,6 +664,9 @@ function ExperimentalRunRow({
           </Badge>
           {run.resultOutcome ? (
             <Badge variant="outline">{run.resultOutcome}</Badge>
+          ) : null}
+          {run.executionMode ? (
+            <Badge variant="outline">{run.executionMode}</Badge>
           ) : null}
         </div>
         <p className="max-w-3xl text-xs text-muted-foreground">
@@ -644,12 +700,27 @@ function ExperimentalRunRow({
         )}
         {isBayesian && run.status === "not_started" ? (
           hasManualMarketEvidence ? (
-            <StartExperimentalRunForm
-              shipmentId={shipmentId}
-              condition={run.condition as BayesianCondition}
-              carriers={carriers}
-              matchedCarrierId={matchedCarrierId}
-            />
+            <div className="flex flex-col gap-2">
+              {matchedExecutionMode !== "live" ? (
+                <StartExperimentalRunForm
+                  shipmentId={shipmentId}
+                  condition={run.condition as BayesianCondition}
+                  carriers={carriers}
+                  matchedCarrierId={matchedCarrierId}
+                />
+              ) : null}
+              {matchedExecutionMode == null ? (
+                <span className="text-center text-xs text-muted-foreground sm:text-right">
+                  or
+                </span>
+              ) : null}
+              {matchedExecutionMode !== "manual" ? (
+                <ContactCarriersButton
+                  shipmentId={shipmentId}
+                  condition={run.condition as BayesianCondition}
+                />
+              ) : null}
+            </div>
           ) : (
             <span className="text-xs text-muted-foreground">
               Manual market snapshot required

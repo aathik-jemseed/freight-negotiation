@@ -33,6 +33,7 @@ import type {
   TypeBelief,
 } from "@/lib/negotiation/types";
 import {
+  approveTerminalNegotiationDecision,
   approveNegotiationDecision,
   rejectNegotiationDecision,
 } from "@/app/shipments/actions";
@@ -51,6 +52,9 @@ export type NegotiationCardData = {
   gameParams: GameParams | null;
   decision: NegotiationDecision | null;
   euTable: EuTableRow[] | null;
+  executedDecision: NegotiationDecision | null;
+  wasOverridden: boolean;
+  editedRate: string | null;
   draftSubject: string | null;
   draftBody: string | null;
 };
@@ -68,6 +72,7 @@ const statusBadge: Record<
 > = {
   pending: "default",
   approved: "secondary",
+  executed: "secondary",
   sent: "secondary",
   rejected: "destructive",
   superseded: "outline",
@@ -92,6 +97,20 @@ export function NegotiationCard({
   const currency = round.marketEstimate?.currency ?? "GBP";
   const isEmail = d.action === "accept" || d.action === "counteroffer";
   const actionable = round.status === "pending";
+  const enteredRate = Number(rate);
+  const rateChanged =
+    isEmail &&
+    rate.trim() !== "" &&
+    Number.isFinite(enteredRate) &&
+    enteredRate !== d.proposedRate;
+  const changedAcceptanceBecomesOffer = d.action === "accept" && rateChanged;
+  const changedCounterBecomesAcceptance =
+    d.action === "counteroffer" &&
+    rateChanged &&
+    enteredRate === numOrNull(round.carrierQuote);
+  const legacyApproval =
+    round.executedDecision == null &&
+    (round.status === "approved" || round.status === "sent");
 
   function approve() {
     startTransition(async () => {
@@ -129,7 +148,9 @@ export function NegotiationCard({
       const res =
         mode === "manual"
           ? await rejectExperimentalDecision(round.id)
-          : await rejectNegotiationDecision(round.id);
+          : isEmail
+            ? await rejectNegotiationDecision(round.id)
+            : await approveTerminalNegotiationDecision(round.id);
       if (res?.error) {
         toast.error(res.error);
         return;
@@ -148,12 +169,16 @@ export function NegotiationCard({
   return (
     <div className="rounded-md border bg-card p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-semibold">Negotiation</span>
+        <span className="text-sm font-semibold">
+          {legacyApproval ? "Legacy stored decision" : "System recommendation"}
+        </span>
         <Badge variant="secondary">
           {EXPERIMENTAL_CONDITION_LABELS[round.condition]}
         </Badge>
         <Badge variant="outline">Round {round.round}</Badge>
         <Badge variant={statusBadge[round.status]}>{round.status}</Badge>
+        {round.wasOverridden ? <Badge variant="outline">human override</Badge> : null}
+        {legacyApproval ? <Badge variant="outline">legacy audit</Badge> : null}
         <span className="ml-auto text-xs text-muted-foreground">
           confidence {Math.round((d.confidence ?? 0) * 100)}%
         </span>
@@ -179,6 +204,30 @@ export function NegotiationCard({
       </div>
 
       <p className="mt-1 text-xs text-muted-foreground">{d.reason}</p>
+      {legacyApproval ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          This approval predates separate recommendation and execution fields, so
+          an earlier recommendation cannot be reconstructed.
+        </p>
+      ) : null}
+      {round.wasOverridden && round.executedDecision ? (
+        <div className="mt-3 rounded-md border border-amber-300/70 bg-amber-50/50 p-3 text-xs dark:border-amber-800 dark:bg-amber-950/20">
+          <p className="font-medium">Human-authorised action</p>
+          <p className="mt-1">
+            {actionLabel[round.executedDecision.action]}
+            {round.executedDecision.proposedRate != null
+              ? ` at ${money(round.executedDecision.proposedRate, currency)}`
+              : ""}
+            {round.editedRate != null
+              ? ` (edited rate ${money(Number(round.editedRate), currency)})`
+              : ""}
+          </p>
+          <p className="mt-1 text-muted-foreground">
+            The original recommendation and expected-utility rationale remain
+            unchanged above.
+          </p>
+        </div>
+      ) : null}
       {round.marketEstimate ? (
         <p className="mt-1 text-xs text-muted-foreground">
           Market evidence: {round.marketEstimate.basis}
@@ -226,16 +275,24 @@ export function NegotiationCard({
                   className="h-8 w-28"
                 />
               </div>
-              <Button size="sm" onClick={approve} disabled={isPending}>
-                <CheckIcon />
-                 {mode === "manual"
-                   ? d.action === "accept"
-                     ? "Approve & close"
-                     : "Approve offer"
-                   : d.action === "accept"
-                     ? "Approve & book"
-                     : "Approve & send"}
-              </Button>
+               <Button size="sm" onClick={approve} disabled={isPending}>
+                 <CheckIcon />
+                  {mode === "manual"
+                    ? changedAcceptanceBecomesOffer
+                      ? "Approve offer"
+                      : changedCounterBecomesAcceptance
+                        ? "Approve & close"
+                      : d.action === "accept"
+                      ? "Approve & close"
+                      : "Approve offer"
+                    : changedAcceptanceBecomesOffer
+                      ? "Approve & send"
+                      : changedCounterBecomesAcceptance
+                        ? "Approve & book"
+                      : d.action === "accept"
+                      ? "Approve & book"
+                      : "Approve & send"}
+               </Button>
               <Button
                 size="sm"
                 variant="outline"
@@ -245,6 +302,16 @@ export function NegotiationCard({
                 <XIcon />
                 {mode === "live" ? "Close & move next" : "Reject"}
               </Button>
+              {changedAcceptanceBecomesOffer ? (
+                <span className="basis-full text-xs text-muted-foreground">
+                  Editing an accepted quote sends a counteroffer and keeps the run
+                  open.
+                </span>
+              ) : changedCounterBecomesAcceptance ? (
+                <span className="basis-full text-xs text-muted-foreground">
+                  Matching the carrier quote accepts it and closes the run.
+                </span>
+              ) : null}
             </>
           ) : (
             <Button

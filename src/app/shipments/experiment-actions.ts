@@ -14,7 +14,9 @@ import {
 } from "@/db/schema";
 import { reflectCarrierOutcome } from "@/lib/carrier-reflection";
 import { ensureExperimentalRuns } from "@/lib/experiments";
+import { executionModeMatches } from "@/lib/negotiation/experiment";
 import {
+  applyHumanRateEdit,
   buildManualRoundEvidence,
   lastApprovedSystemOffer,
   terminalOutcomeForApprovedDecision,
@@ -25,10 +27,7 @@ import {
   ensureCompletedRunLearning,
 } from "@/lib/negotiation/lifecycle";
 import { constructNegotiationTurn } from "@/lib/negotiation/run";
-import type {
-  BayesianCondition,
-  NegotiationDecision,
-} from "@/lib/negotiation/types";
+import type { BayesianCondition } from "@/lib/negotiation/types";
 import { freezeMatchedCaseForManualRun } from "./actions";
 
 const bayesianConditionSchema = z.enum([
@@ -210,6 +209,15 @@ export async function startExperimentalRun(input: unknown) {
   if (run.status !== "not_started") {
     return { error: "This experimental run has already started" };
   }
+  const matchedMode = runs.find(
+    (candidate) =>
+      candidate.condition !== "incumbent_baseline" &&
+      candidate.id !== run.id &&
+      candidate.executionMode != null,
+  )?.executionMode;
+  if (!executionModeMatches(matchedMode, "manual")) {
+    return { error: "Both Bayesian conditions must use the same execution mode" };
+  }
 
   const matchedCarrierId = runs.find(
     (candidate) =>
@@ -230,6 +238,7 @@ export async function startExperimentalRun(input: unknown) {
     .update(experimentalRuns)
     .set({
       status: "in_progress",
+      executionMode: "manual",
       resultCarrierId: parsed.data.carrierId,
       startedAt: new Date(),
     })
@@ -414,10 +423,27 @@ export async function approveExperimentalDecision(
   }
   if (!response.decision) return { error: "Decision audit is missing" };
 
-  const decision = applyEditedRate(response.decision, parsed.data.editedRate);
+  if (
+    parsed.data.editedRate != null &&
+    parsed.data.editedRate > response.decision.maxRate
+  ) {
+    return { error: "Edited rate exceeds the authorised ceiling" };
+  }
+  const execution = applyHumanRateEdit(
+    response.decision,
+    parsed.data.editedRate,
+    numberOrNull(response.quotedRate),
+  );
+  const decision = execution.executedDecision;
   const [approved] = await db
     .update(experimentalRunResponses)
-    .set({ decision, decisionStatus: "approved" })
+    .set({
+      executedDecision: decision,
+      wasOverridden: execution.wasOverridden,
+      editedRate:
+        execution.editedRate == null ? null : String(execution.editedRate),
+      decisionStatus: "approved",
+    })
     .where(
       and(
         eq(experimentalRunResponses.id, response.id),
@@ -509,19 +535,6 @@ async function loadDecisionContext(responseId: string) {
     .where(eq(experimentalRunResponses.id, responseId))
     .limit(1);
   return context;
-}
-
-function applyEditedRate(
-  decision: NegotiationDecision,
-  editedRate: number | undefined,
-): NegotiationDecision {
-  if (
-    editedRate == null ||
-    (decision.action !== "accept" && decision.action !== "counteroffer")
-  ) {
-    return decision;
-  }
-  return { ...decision, proposedRate: Math.min(editedRate, decision.maxRate) };
 }
 
 function revalidateShipment(shipmentId: string, carrierId: string) {

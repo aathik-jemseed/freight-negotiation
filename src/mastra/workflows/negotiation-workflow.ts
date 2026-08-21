@@ -101,6 +101,7 @@ const bayesianAuditSchema = z.object({
 
 // Context/stored shape of the game parameters (acceptance probs keyed by rate).
 const gameParamsSchema = z.object({
+  evaluatedAt: z.string().optional(),
   typeBelief: beliefSchema,
   reservationRate: z.object({ mean: z.number(), sd: z.number().positive() }),
   concessionTendency: probabilitySchema,
@@ -336,6 +337,7 @@ const constructGame = createStep({
       });
 
     const gameParams: GameParams = {
+      evaluatedAt: new Date().toISOString(),
       typeBelief: audit.currentPosterior,
       reservationRate: raw.reservationRate,
       concessionTendency: raw.concessionTendency,
@@ -381,6 +383,7 @@ const decide = createStep({
       hasAlternative: ctx.hasAlternative,
       carrierTransitDays: ctx.currentRoundEvidence.transitDays,
       requiredMaxTransitDays: ctx.shipment.requiredMaxTransitDays,
+      evaluatedAt: ctx.gameParams.evaluatedAt,
       config: ctx.negotiationConfig,
     });
     return { ...ctx, decision, euTable };

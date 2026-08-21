@@ -37,6 +37,7 @@ export async function findLastSentCounterofferRate(
     .select({
       status: negotiationRounds.status,
       decision: negotiationRounds.decision,
+      executedDecision: negotiationRounds.executedDecision,
     })
     .from(negotiationRounds)
     .where(eq(negotiationRounds.outreachId, outreachId))

@@ -12,6 +12,47 @@ export type ManualResponseIntent =
 
 export type ManualTerminalOutcome = "agreed" | "rejected" | "expired";
 
+export function applyHumanRateEdit(
+  decision: NegotiationDecision,
+  editedRate: number | undefined,
+  carrierQuote?: number | null,
+): {
+  executedDecision: NegotiationDecision;
+  wasOverridden: boolean;
+  editedRate: number | null;
+} {
+  const editable =
+    decision.action === "accept" || decision.action === "counteroffer";
+  if (
+    !editable ||
+    editedRate == null ||
+    editedRate === decision.proposedRate
+  ) {
+    return {
+      executedDecision: decision,
+      wasOverridden: false,
+      editedRate: null,
+    };
+  }
+
+  return {
+    executedDecision: {
+      ...decision,
+      // Changing an acceptance rate creates a new offer; it cannot manufacture a
+      // carrier agreement at a rate the carrier did not quote.
+      action:
+        carrierQuote != null && editedRate === carrierQuote
+          ? "accept"
+          : decision.action === "accept"
+            ? "counteroffer"
+            : decision.action,
+      proposedRate: editedRate,
+    },
+    wasOverridden: true,
+    editedRate,
+  };
+}
+
 export function buildManualRoundEvidence(args: {
   currentQuote: number;
   previousQuote: number | null;
@@ -59,16 +100,18 @@ export function lastApprovedSystemOffer(
   responses: Array<{
     decisionStatus: string | null;
     decision: NegotiationDecision | null;
+    executedDecision?: NegotiationDecision | null;
   }>,
 ): number | null {
   for (let index = responses.length - 1; index >= 0; index--) {
     const response = responses[index];
+    const decision = response.executedDecision ?? response.decision;
     if (
       response.decisionStatus === "approved" &&
-      response.decision?.action === "counteroffer" &&
-      response.decision.proposedRate != null
+      decision?.action === "counteroffer" &&
+      decision.proposedRate != null
     ) {
-      return response.decision.proposedRate;
+      return decision.proposedRate;
     }
   }
   return null;

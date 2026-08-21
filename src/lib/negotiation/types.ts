@@ -150,6 +150,9 @@ export type MatchedCaseSnapshot = {
 // Carrier-specific game parameters G(i,t) = C(M(i,t), X(t), Z(t)). The game agent
 // estimates uncertain inputs; deterministic code builds the beliefs and marginals.
 export type GameParams = {
+  // Fixed evaluation instant used for deadline pressure and deterministic replay.
+  // Optional only for rounds persisted before this audit field was introduced.
+  evaluatedAt?: string;
   // Current posterior. Kept at the top level for the existing solver/UI contract.
   typeBelief: TypeBelief;
   reservationRate: { mean: number; sd: number };

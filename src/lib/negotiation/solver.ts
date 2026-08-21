@@ -137,6 +137,7 @@ export type SelectActionInput = {
   hasAlternative: boolean; // real competing quotes exist
   carrierTransitDays?: number | null;
   requiredMaxTransitDays?: number | null;
+  evaluatedAt?: string | Date;
   config?: NegotiationConfig;
 };
 
@@ -173,7 +174,11 @@ export function selectAction(input: SelectActionInput): {
   );
   const serviceRiskPenalty = params.serviceRisk * config.lambdaCancel;
   const delayPenalty = expectedDelayDays * config.lambdaDelay;
-  const roundCost = effectiveRoundCost(input.pickupDate, config);
+  const roundCost = effectiveRoundCost(
+    input.pickupDate,
+    config,
+    input.evaluatedAt ?? params.evaluatedAt,
+  );
   const roundPenalty = roundCost * k;
 
   const rows: EuTableRow[] = [];
@@ -324,7 +329,11 @@ function toDecision(
         ? "mention_market_range_without_naming_carriers"
         : "none",
     relationshipSignal: "mention_future_lane_opportunities",
-    urgencyDisclosure: isNearDeadline(input.pickupDate, ctx.config)
+    urgencyDisclosure: isNearDeadline(
+      input.pickupDate,
+      ctx.config,
+      input.evaluatedAt ?? input.params.evaluatedAt,
+    )
       ? "signal_moderate_urgency"
       : "do_not_reveal_full_urgency",
     confidence,
@@ -359,16 +368,27 @@ function buildReason(
   }
 }
 
-function effectiveRoundCost(pickupDate: string, config: NegotiationConfig): number {
-  return isNearDeadline(pickupDate, config)
+function effectiveRoundCost(
+  pickupDate: string,
+  config: NegotiationConfig,
+  evaluatedAt?: string | Date,
+): number {
+  return isNearDeadline(pickupDate, config, evaluatedAt)
     ? config.roundCost * config.deadlineUrgencyMultiplier
     : config.roundCost;
 }
 
-function isNearDeadline(pickupDate: string, config: NegotiationConfig): boolean {
+function isNearDeadline(
+  pickupDate: string,
+  config: NegotiationConfig,
+  evaluatedAt?: string | Date,
+): boolean {
   const deadline = new Date(pickupDate).getTime();
   if (Number.isNaN(deadline)) return false;
-  const days = (deadline - Date.now()) / (1000 * 60 * 60 * 24);
+  const evaluatedTime =
+    evaluatedAt == null ? Date.now() : new Date(evaluatedAt).getTime();
+  if (Number.isNaN(evaluatedTime)) return false;
+  const days = (deadline - evaluatedTime) / (1000 * 60 * 60 * 24);
   return days <= config.deadlineUrgencyDays;
 }
 

@@ -42,6 +42,11 @@ export const experimentalRunStatus = pgEnum("experimental_run_status", [
   "completed",
 ]);
 
+export const experimentalExecutionMode = pgEnum("experimental_execution_mode", [
+  "manual",
+  "live",
+]);
+
 export const experimentalResponseIntent = pgEnum(
   "experimental_response_intent",
   ["quote", "accept", "decline", "no_response"],
@@ -113,6 +118,7 @@ export const experimentalRuns = pgTable(
       .references(() => shipments.id, { onDelete: "cascade" }),
     condition: experimentalCondition("condition").notNull(),
     status: experimentalRunStatus("status").notNull().default("not_started"),
+    executionMode: experimentalExecutionMode("execution_mode"),
     // The manually selected bilateral carrier. Retained on rejected/expired runs
     // as well as agreements so matched-condition exports identify the counterpart.
     resultCarrierId: uuid("result_carrier_id").references(() => carriers.id, {
@@ -154,6 +160,7 @@ export const experimentalRuns = pgTable(
 export const negotiationRoundStatus = pgEnum("negotiation_round_status", [
   "pending",
   "approved",
+  "executed",
   "sent",
   "rejected",
   "superseded",
@@ -179,8 +186,13 @@ export const experimentalRunResponses = pgTable(
     notes: text("notes"),
     marketEstimate: jsonb("market_estimate").$type<MarketEstimate>(),
     gameParams: jsonb("game_params").$type<GameParams>(),
+    // Immutable system recommendation. Human approval is recorded separately so
+    // an edited rate never rewrites the expected-utility explanation.
     decision: jsonb("decision").$type<NegotiationDecision>(),
     euTable: jsonb("eu_table").$type<EuTableRow[]>(),
+    executedDecision: jsonb("executed_decision").$type<NegotiationDecision>(),
+    wasOverridden: boolean("was_overridden").notNull().default(false),
+    editedRate: numeric("edited_rate"),
     decisionStatus: negotiationRoundStatus("decision_status"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
@@ -281,9 +293,15 @@ export const negotiationRounds = pgTable("negotiation_rounds", {
   // audit built from the game agent's bounded estimates.
   gameParams: jsonb("game_params").$type<GameParams>(),
   // The structured decision handed to the communication agent (solver output).
+  // This remains immutable if a human approves a different rate.
   decision: jsonb("decision").$type<NegotiationDecision>(),
   // Per-candidate expected-utility breakdown from the solver.
   euTable: jsonb("eu_table").$type<EuTableRow[]>(),
+  // The action actually authorised by the human. An override stores the edited
+  // rate explicitly while preserving the system recommendation above.
+  executedDecision: jsonb("executed_decision").$type<NegotiationDecision>(),
+  wasOverridden: boolean("was_overridden").notNull().default(false),
+  editedRate: numeric("edited_rate"),
   // The drafted accept/counter email, awaiting approval before it is sent. The
   // opening/closing prose is kept separately so an edited rate re-renders the
   // deterministic rate line without re-invoking the drafting agent.

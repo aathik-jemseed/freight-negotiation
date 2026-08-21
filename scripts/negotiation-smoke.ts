@@ -10,8 +10,12 @@ import {
   calculateDisagreementValue,
   selectAction,
 } from "../src/lib/negotiation/solver";
-import { prepareBayesianCondition } from "../src/lib/negotiation/experiment";
 import {
+  executionModeMatches,
+  prepareBayesianCondition,
+} from "../src/lib/negotiation/experiment";
+import {
+  completedOutcomeForHistory,
   historyForNextGame,
   summarizeResponseTimes,
 } from "../src/lib/negotiation/learning";
@@ -21,6 +25,7 @@ import {
   calculateSavingMetrics,
 } from "../src/lib/evaluation";
 import {
+  applyHumanRateEdit,
   buildManualRoundEvidence,
   lastApprovedSystemOffer,
   terminalOutcomeForApprovedDecision,
@@ -31,8 +36,11 @@ import {
   lastSentCounteroffer,
 } from "../src/lib/negotiation/lifecycle-rules";
 import {
+  bayesUpdate,
   constructBayesianAudit,
   deriveMarketPrior,
+  linearPool,
+  normalizeBelief,
 } from "../src/lib/negotiation/bayesian";
 import {
   estimateDemoMarketRate,
@@ -99,6 +107,12 @@ check("EU £1,240", r1.euTable.find((r) => r.rate === 1240)?.eu, 326.75);
 check("EU £1,280", r1.euTable.find((r) => r.rate === 1280)?.eu, 315.1);
 check("accept £1,420 excluded (above ceiling)", r1.euTable.some((r) => r.candidate.startsWith("accept")), false);
 check("offer above ceiling never selected", r1.euTable.some((r) => (r.rate ?? 0) > 1350), false);
+check(
+  "service-risk penalty is retained",
+  r1.euTable.find((r) => r.rate === 1240)?.serviceRiskPenalty,
+  40,
+  0,
+);
 
 // ---- Round 2 --------------------------------------------------------------
 console.log("\nRound 2 — carrier replies £1,300:");
@@ -209,6 +223,27 @@ check(
   0,
 );
 
+const replayedNearDeadline = selectAction({
+  carrierQuote: 1420,
+  candidateRates: [1200],
+  revenue: 1650,
+  targetRate: 1220,
+  maxRate: 1350,
+  round: 1,
+  params: {
+    ...round1Params,
+    evaluatedAt: "2026-08-20T12:00:00.000Z",
+  },
+  pickupDate: "2026-08-21",
+  hasAlternative: true,
+});
+check(
+  "persisted evaluation time makes deadline penalty replayable",
+  replayedNearDeadline.euTable.find((row) => row.rate === 1200)?.roundPenalty,
+  20,
+  0,
+);
+
 check(
   "disagreement uses best feasible same-currency fallback",
   calculateDisagreementValue({
@@ -227,6 +262,37 @@ check(
 
 // ---- Deterministic Bayesian construction ----------------------------------
 console.log("\nBayesian marginalization feeds the solver:");
+const normalizedPrior = normalizeBelief({
+  flexible: 0.8,
+  marketAligned: 0.4,
+  capacityConstrained: 0.4,
+});
+check("prior normalization: flexible", normalizedPrior.flexible, 0.5, 1e-12);
+check(
+  "prior normalization: total",
+  Object.values(normalizedPrior).reduce((sum, value) => sum + value, 0),
+  1,
+  1e-12,
+);
+const pooledBelief = linearPool(
+  { flexible: 0.8, marketAligned: 0.1, capacityConstrained: 0.1 },
+  { flexible: 0.2, marketAligned: 0.5, capacityConstrained: 0.3 },
+  0.75,
+);
+check("linear pooling: flexible", pooledBelief.flexible, 0.65, 1e-12);
+check("linear pooling: market", pooledBelief.marketAligned, 0.2, 1e-12);
+check("linear pooling: capacity", pooledBelief.capacityConstrained, 0.15, 1e-12);
+const updatedBelief = bayesUpdate(pooledBelief, {
+  flexible: 0.9,
+  marketAligned: 0.2,
+  capacityConstrained: 0.1,
+});
+check(
+  "Bayesian updating applies normalized likelihood weighting",
+  updatedBelief.flexible,
+  0.585 / 0.64,
+  1e-12,
+);
 const marketPrior = deriveMarketPrior(1300, {
   low: 1200,
   mid: 1300,
@@ -441,6 +507,13 @@ check(
   JSON.stringify(fullMemoryPolicy.negotiationConfig),
   0,
 );
+check("first Bayesian run may choose manual mode", executionModeMatches(null, "manual"), true, 0);
+check(
+  "matched Bayesian arms cannot mix manual and live modes",
+  executionModeMatches("manual", "live"),
+  false,
+  0,
+);
 check(
   "Bayesian arms generate identical candidates from identical evidence",
   JSON.stringify(
@@ -480,6 +553,24 @@ check(
 check(
   "full-memory persistent write-back remains enabled",
   fullMemoryPolicy.mayWritePersistentMemory,
+  true,
+  0,
+);
+check(
+  "reflection eligibility excludes no-memory outcomes",
+  completedOutcomeForHistory(
+    "bayesian_no_memory",
+    frozenMemory.structuredHistory[0],
+  ),
+  null,
+  0,
+);
+check(
+  "reflection eligibility includes completed full-memory outcomes",
+  completedOutcomeForHistory(
+    "full_memory",
+    frozenMemory.structuredHistory[0],
+  ) != null,
   true,
   0,
 );
@@ -572,6 +663,37 @@ check(
     {
       decisionStatus: "approved",
       decision: { ...r1.decision, action: "counteroffer", proposedRate: 1280 },
+    },
+  ]),
+  1280,
+  0,
+);
+const humanEdit = applyHumanRateEdit(
+  { ...r2.decision, action: "accept", proposedRate: 1300 },
+  1280,
+  1300,
+);
+check("human edit preserves original recommendation", r2.decision.proposedRate, 1300, 0);
+check("human edit is marked as an override", humanEdit.wasOverridden, true, 0);
+check("edited accept becomes a counteroffer", humanEdit.executedDecision.action, "counteroffer", 0);
+check("edited rate is retained separately", humanEdit.editedRate, 1280, 0);
+check(
+  "editing a counteroffer to the carrier quote becomes acceptance",
+  applyHumanRateEdit(
+    { ...r1.decision, action: "counteroffer", proposedRate: 1240 },
+    1420,
+    1420,
+  ).executedDecision.action,
+  "accept",
+  0,
+);
+check(
+  "carrier acceptance uses the executed counteroffer",
+  lastApprovedSystemOffer([
+    {
+      decisionStatus: "approved",
+      decision: { ...r2.decision, action: "accept", proposedRate: 1300 },
+      executedDecision: humanEdit.executedDecision,
     },
   ]),
   1280,
