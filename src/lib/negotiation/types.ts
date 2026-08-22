@@ -122,6 +122,9 @@ export type StructuredCarrierHistory = {
   responseTimeSummary: ResponseTimeSummary;
   marketEvidenceUsed: boolean;
   deliveryDurationDays: number | null;
+  // Requirement attached to this historical shipment. Delay must be measured
+  // against this value, never against a later shipment's transit requirement.
+  requiredMaxTransitDays?: number | null;
   deliveryOnTime: boolean | null;
   serviceCancelled: boolean | null;
   claimOrServiceFailure: boolean | null;

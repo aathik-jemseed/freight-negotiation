@@ -342,6 +342,7 @@ export const carrierNegotiationOutcomes = pgTable(
     responseTimeSummary: jsonb("response_time_summary").$type<ResponseTimeSummary>(),
     marketEvidenceUsed: boolean("market_evidence_used").notNull().default(false),
     deliveryDurationDays: integer("delivery_duration_days"),
+    requiredMaxTransitDays: integer("required_max_transit_days"),
     // Retains the original column name so existing prototype outcomes keep their
     // on-time value while the application uses the broader delivery semantics.
     deliveryOnTime: boolean("pickup_on_time"),

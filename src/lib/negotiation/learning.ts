@@ -25,14 +25,21 @@ export function summarizeResponseTimes(
 }
 
 export function estimateExpectedDelayDays(
-  history: Array<{ deliveryDurationDays?: number | null }>,
-  requiredMaxTransitDays: number | null,
+  history: Array<{
+    deliveryDurationDays?: number | null;
+    requiredMaxTransitDays?: number | null;
+  }>,
 ): number {
-  if (requiredMaxTransitDays == null) return 0;
   const observedDelays = history.flatMap((outcome) =>
-    outcome.deliveryDurationDays == null
+    outcome.deliveryDurationDays == null ||
+    outcome.requiredMaxTransitDays == null
       ? []
-      : [Math.max(0, outcome.deliveryDurationDays - requiredMaxTransitDays)],
+      : [
+          Math.max(
+            0,
+            outcome.deliveryDurationDays - outcome.requiredMaxTransitDays,
+          ),
+        ],
   );
   if (observedDelays.length === 0) return 0;
   return (

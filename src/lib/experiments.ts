@@ -113,6 +113,7 @@ export async function loadStructuredCarrierHistory(carrierId: string) {
     },
     marketEvidenceUsed: row.marketEvidenceUsed,
     deliveryDurationDays: row.deliveryDurationDays,
+    requiredMaxTransitDays: row.requiredMaxTransitDays,
     deliveryOnTime: row.deliveryOnTime,
     serviceCancelled: row.serviceCancelled,
     claimOrServiceFailure: row.claimOrServiceFailure,

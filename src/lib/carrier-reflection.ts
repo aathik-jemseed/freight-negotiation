@@ -137,6 +137,7 @@ function formatEvidence(
     return [
       `- Lane: ${outcome.lane}`,
       `- Actual delivery duration: ${outcome.deliveryDurationDays == null ? "not recorded" : `${outcome.deliveryDurationDays} day(s)`}`,
+      `- Required maximum transit: ${outcome.requiredMaxTransitDays == null ? "not recorded" : `${outcome.requiredMaxTransitDays} day(s)`}`,
       `- On time: ${formatBoolean(outcome.deliveryOnTime)}`,
       `- Cancelled after booking: ${formatBoolean(outcome.serviceCancelled)}`,
       `- Claim or service failure: ${formatBoolean(outcome.claimOrServiceFailure)}`,

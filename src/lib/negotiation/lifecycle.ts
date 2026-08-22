@@ -346,6 +346,9 @@ export async function completeManualExperimentalRun(args: {
           context.shipment.matchedCaseSnapshot?.market.evidenceType ===
           "manual_portal",
         deliveryDurationDays: null,
+        requiredMaxTransitDays:
+          context.shipment.matchedCaseSnapshot?.shipment.requiredMaxTransitDays ??
+          context.shipment.requiredMaxTransitDays,
         deliveryOnTime: null,
         serviceCancelled: null,
         claimOrServiceFailure: null,
@@ -518,6 +521,9 @@ async function finalizeCompletedLiveRunLearning(experimentalRunId: string) {
         (round) => round.marketEstimate?.evidenceType === "manual_portal",
       ),
       deliveryDurationDays: null,
+      requiredMaxTransitDays:
+        context.shipment.matchedCaseSnapshot?.shipment.requiredMaxTransitDays ??
+        context.shipment.requiredMaxTransitDays,
       deliveryOnTime: null,
       serviceCancelled: null,
       claimOrServiceFailure: null,
@@ -565,6 +571,7 @@ function historyValues(entry: NonNullable<ReturnType<typeof completedOutcomeForH
     terminalOutcome: entry.terminalOutcome,
     responseTimeSummary: entry.responseTimeSummary,
     marketEvidenceUsed: entry.marketEvidenceUsed,
+    requiredMaxTransitDays: entry.requiredMaxTransitDays,
   };
 }
 

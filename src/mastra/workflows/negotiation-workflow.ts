@@ -203,6 +203,7 @@ const historyItemSchema = z.object({
     .optional(),
   marketEvidenceUsed: z.boolean(),
   deliveryDurationDays: z.number().nullable().optional(),
+  requiredMaxTransitDays: z.number().int().positive().nullable().optional(),
   deliveryOnTime: z.boolean().nullable().optional(),
   serviceCancelled: z.boolean().nullable().optional(),
   claimOrServiceFailure: z.boolean().nullable().optional(),
@@ -356,14 +357,15 @@ const constructGame = createStep({
       });
 
     const gameParams: GameParams = {
-      evaluatedAt: new Date().toISOString(),
+      // Use the frozen evidence instant so historical matched cases replay with
+      // the same deadline pressure instead of inheriting the current wall clock.
+      evaluatedAt: ctx.evidenceReferenceAt,
       typeBelief: audit.currentPosterior,
       reservationRate: raw.reservationRate,
       concessionTendency: raw.concessionTendency,
       serviceRisk: raw.serviceRisk,
       expectedDelayDays: estimateExpectedDelayDays(
         ctx.history,
-        ctx.shipment.requiredMaxTransitDays,
       ),
       memoryConfidence: audit.memoryConfidenceWeight,
       continuationValue: raw.continuationValue,
@@ -478,7 +480,7 @@ function buildGamePrompt(
             const response = h.responseTimeSummary;
             return `- ${h.lane}${h.observedAt ? ` (completed ${h.observedAt})` : ""}: ${result}, rates in ${h.currency ?? "unknown currency"}, opened ${fmt(h.openingRate)}, final ${fmt(
               h.finalRate ?? h.acceptedRate,
-            )}${h.totalConcession == null ? "" : ` (total concession ${h.totalConcession}${h.concessionPct == null ? "" : `, ${(h.concessionPct * 100).toFixed(1)}%`})`}, ${h.rounds} round(s)${response == null ? "" : `, responses ${response.sampleCount}${response.averageMinutes == null ? "" : ` averaging ${response.averageMinutes.toFixed(1)} min`}${response.minimumMinutes == null || response.maximumMinutes == null ? "" : ` (range ${response.minimumMinutes.toFixed(1)}-${response.maximumMinutes.toFixed(1)} min)`}`}${response?.nonResponseCount ? `, ${response.nonResponseCount} non-response(s)` : ""}${h.marketEvidenceUsed ? ", market evidence used" : ""}${h.deliveryDurationDays == null ? "" : `, delivered in ${h.deliveryDurationDays} day(s)`}${h.deliveryOnTime == null ? "" : h.deliveryOnTime ? ", on-time" : ", late"}${h.serviceCancelled ? ", service cancelled" : ""}${h.claimOrServiceFailure ? ", claim/service failure" : ""}${h.unexpectedSurchargeAmount == null ? "" : `, unexpected surcharge ${h.unexpectedSurchargeAmount}`}`;
+            )}${h.totalConcession == null ? "" : ` (total concession ${h.totalConcession}${h.concessionPct == null ? "" : `, ${(h.concessionPct * 100).toFixed(1)}%`})`}, ${h.rounds} round(s)${response == null ? "" : `, responses ${response.sampleCount}${response.averageMinutes == null ? "" : ` averaging ${response.averageMinutes.toFixed(1)} min`}${response.minimumMinutes == null || response.maximumMinutes == null ? "" : ` (range ${response.minimumMinutes.toFixed(1)}-${response.maximumMinutes.toFixed(1)} min)`}`}${response?.nonResponseCount ? `, ${response.nonResponseCount} non-response(s)` : ""}${h.marketEvidenceUsed ? ", market evidence used" : ""}${h.deliveryDurationDays == null ? "" : `, delivered in ${h.deliveryDurationDays} day(s)`}${h.requiredMaxTransitDays == null ? "" : ` against a ${h.requiredMaxTransitDays}-day maximum`}${h.deliveryOnTime == null ? "" : h.deliveryOnTime ? ", on-time" : ", late"}${h.serviceCancelled ? ", service cancelled" : ""}${h.claimOrServiceFailure ? ", claim/service failure" : ""}${h.unexpectedSurchargeAmount == null ? "" : `, unexpected surcharge ${h.unexpectedSurchargeAmount}`}`;
           },
         )
         .join("\n")
